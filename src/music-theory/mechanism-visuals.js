@@ -1,5 +1,5 @@
-// Presentation geometry: measured authored plush bounds, damped contacts,
-// a flexing coiled conduit, and the release chute path. Never decides a prize.
+// Presentation geometry: measured authored plush bounds, a flexing coiled
+// conduit, and the release chute path. Never decides a prize.
 import * as THREE from 'three';
 
 const clamp=(a,l,h)=>Math.min(h,Math.max(l,a));
@@ -48,7 +48,7 @@ export function measurePlush(template){
   // grasp height using the authored torso geometry instead of ears / hat.
   return {height:size.y||.24,radius:Math.max(span.x,span.z)*.5||.09,
     gripY:clamp(center.y,.085,.15),halfX:span.x*.5,halfZ:span.z*.5,
-    minY:bounds.min.y||0,maxY:bounds.max.y||.24};
+    minY:bounds.min.y||0,maxY:bounds.max.y||.24,min:bounds.min.toArray(),max:bounds.max.toArray()};
 }
 
 export function coilPoint(left,right,t){
@@ -108,17 +108,6 @@ export function createFlexibleConduit(node,scene){
     scene.remove(mesh,...caps);geometry.dispose();capGeo.dispose();capMat.dispose();
     if(!sourceMaterial)material.dispose();
   }};
-}
-
-// Analytic damped squash/elastic recovery. Kinematic state comes from the
-// learning engine; the model boundaries supply the safe visual constraints.
-export function plushContact(dx,dz,radius,offset,open){
-  const distance=Math.hypot(dx,dz);
-  const overlap=clamp(1-distance/Math.max(.001,radius),0,1);
-  return clamp((1-open)*(.22+.38*overlap)*(1-.19*clamp(offset||0,0,1)),0,.6);
-}
-export function damped(current,target,dt,speed=15){
-  return target+(current-target)*Math.exp(-speed*clamp(dt,0,.1));
 }
 
 // The actual C09 slide goes from the left chute (-.35,.64,.19) to the

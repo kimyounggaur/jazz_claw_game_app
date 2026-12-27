@@ -377,8 +377,15 @@ $('collection-dialog').addEventListener('close',()=>{
   if(collectionFocus?.isConnected)collectionFocus.focus();
 });
 const qualityNames={low:'절전',medium:'표준',high:'고품질'};
-const qualityObserver=new MutationObserver(()=>{const q=$('machine-3d-canvas')?.dataset.quality;$('quality-effective').textContent=q?'현재 '+(qualityNames[q]||q):'';});
-qualityObserver.observe($('cabinet'),{subtree:true,attributes:true,attributeFilter:['data-quality'],childList:true});
+function syncQualityIndicator(){
+  const canvas=$('machine-3d-canvas'),q=canvas?.dataset.quality,soft=canvas?.dataset.softBody;
+  const text=$('cabinet').dataset.renderer==='3d'&&q
+    ? '현재 '+(qualityNames[q]||q)+(soft==='pbd-lattice'?' · 연체 물리'+(matchMedia('(prefers-reduced-motion: reduce)').matches?' (동작 줄임)':''):'')
+    : '';
+  if($('quality-effective').textContent!==text)$('quality-effective').textContent=text;
+}
+const qualityObserver=new MutationObserver(syncQualityIndicator);
+qualityObserver.observe($('cabinet'),{subtree:true,attributes:true,attributeFilter:['data-quality','data-soft-body','data-soft-quality','data-renderer'],childList:true});
 document.addEventListener('click',event=>{if($('machine-options').open&&!$('machine-options').contains(event.target))$('machine-options').open=false;});
 $('hint-button').addEventListener('click',()=>{if(!mission)return;const h=mission.hints||[];hintCount++;$('hint-text').hidden=false;$('hint-text').textContent=h[Math.min(hintCount-1,h.length-1)]||'현재 화음과 목표 음을 다시 살펴보세요.';announce($('hint-text').textContent);});
 $('listen-target').addEventListener('click',()=>play(mission?.comparison?.target,mission.id+':target'));

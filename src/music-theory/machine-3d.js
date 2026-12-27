@@ -5,8 +5,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, topItemAt } from '../world.js';
-import { QUALITY, ease, createClipSampler, measurePlush, createFlexibleConduit, plushContact, damped, prizePath } from './mechanism-visuals.js';
+import { QUALITY, ease, createClipSampler, measurePlush, createFlexibleConduit, prizePath } from './mechanism-visuals.js';
 import { createLounge3D, loadTargetRing3D } from './room-3d.js';
+import { createSoftBody } from './soft-body.js';
+import { createPlushDeformer } from './plush-deformer.js';
 
 const ASSETS = new URL('../../assets/3d/', import.meta.url);
 const SPECIES = {'jazz-chord':'bear',tension:'bunny','guide-tone':'cat','ii-v-i':'penguin'};
@@ -142,6 +144,10 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
   let renderStart=0,lastState='ready',interacted=false,prize=null,lastPrizeScreen=null,demoModel=null,demoPromise=null,demo=null;
   let controlsPoints=[];
   const handoffDuration=980;
+  const deformer=createPlushDeformer(),padMeshes=[];
+  let softAnimating=false,softFrameGap=0,softSamples=[],softTotals={steps:0,jawHits:0,floorHits:0,neighborHits:0,peakStrain:0,peakDisplacement:0,peakVertex:0};
+  const resetSoftTotals=()=>{softTotals={steps:0,jawHits:0,floorHits:0,neighborHits:0,peakStrain:0,peakDisplacement:0,peakVertex:0};};
+  canvas.dataset.softBody='pbd-lattice';
   const tempQ=new THREE.Quaternion(),actualGrip=new THREE.Vector3();
   const isMobile = matchMedia('(pointer: coarse)').matches || innerWidth < 720 || (navigator.deviceMemory && navigator.deviceMemory <= 4);
   const autoQuality=()=>isMobile?(navigator.deviceMemory&&navigator.deviceMemory<=3?'low':'medium'):'medium';
@@ -154,15 +160,17 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
   const loadingProgress=()=>{if(!disposed&&!contextLost)onInvalidate();};
 
   function clearEntries(){
-    for(const b of instances){toys.remove(b.mesh);b.mesh.dispose();b.mesh.material.dispose();}
+    for(const b of instances){toys.remove(b.mesh);b.soft.dispose();b.mesh.dispose();}
     instances.length=0;
     for(const e of entries.values()){
       toys.remove(e.group,e.shadow,e.tag);
+      for(const bound of e.softBindings)bound.dispose();
+      deformer.clear(e.softSlot);
       for(const mat of e.materials)mat.dispose();
       for(const t of e.textures)t.dispose();
       e.tag.material.dispose();
     }
-    entries.clear();points=[];
+    entries.clear();points=[];softAnimating=false;
   }
 
   function dispose() {
@@ -177,7 +185,7 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
     for(const b of staticBatches) b.geometry.dispose();
     if(machine)disposeSceneResources(machine.scene);
     for(const template of templates.values())disposeSceneResources(template.scene);
-    templates.clear();
+    templates.clear();deformer.dispose();
     for(const g of [shadowGeometry,aimRing?.geometry,aimDot?.geometry,screenPlane?.geometry])g?.dispose();
     for(const m of [shadowMaterial,aimMaterial,screenMat])m?.dispose();
     shadowTexture?.dispose();screenTexture?.dispose();env?.dispose();renderer?.dispose();
@@ -235,6 +243,13 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
       if(!nodes[name])throw new Error('Missing machine rig: '+name);
     }
     clips=createClipSampler(machine);
+    nodes['Claw.Head'].traverse(o=>{
+      if(o.isMesh&&!Array.isArray(o.material)&&o.material.name==='Mech | Nitrile'){
+        o.geometry.computeBoundingBox();
+        padMeshes.push({mesh:o,center:o.geometry.boundingBox.getCenter(V())});
+      }
+    });
+    canvas.dataset.softJawPads=String(padMeshes.length);
     conduit=createFlexibleConduit(nodes['Lift.CoiledConduit'],scene);
     canvas.dataset.rigClips=String(clips.size);
     keyLight.castShadow=false;
@@ -314,7 +329,16 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
   }
 
   function applyQuality(q){
+    const previous=quality;
     quality=q;const p=QUALITY[q];
+    if(previous!==q&&entries.size){
+      for(const e of entries.values())rebuildSoftBody(e);
+      if(prize)rebuildSoftBody(prize.entry);
+      deformer.configure(entries.values().next().value.body);
+      for(const e of entries.values())deformer.update(e.softSlot,e.body);
+      if(prize)deformer.update(prize.entry.softSlot,prize.entry.body);
+      softAnimating=!reduceMotion.matches;
+    }
     renderer.shadowMap.enabled=p.shadow;keyLight.castShadow=p.shadow;
     scene.environmentIntensity=q==='high'?1.05:q==='low'?.62:.76;
     // Transmission is restricted to the optional high tier. The blend and
@@ -435,7 +459,7 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
   }
   let goalText='JAZZ CLAW',stageKey='jazz-chord';
 
-  function instantiate(template,token,stage){
+  function instantiate(template,token,stage,softSlot){
     const group=template.scene.clone(true);
     const color=new THREE.Color(labelColor(token,stage,palette));
     const materials=[],textures=[],mats=new Map();
@@ -469,7 +493,10 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
     textures.push(t);
     const tag=new THREE.Sprite(tm);
     tag.renderOrder=20;toys.add(tag);
-    return {token,group,shadow,tag,morphs,arms,ankles,materials,textures,anchor:V(0,0,0),lastY:0,dropY:null,compress:0,settle:0,contactX:0,contactZ:0,contactPress:0,nextX:0,nextZ:0,nextPress:0,lastState:'settled'};
+    const body=createSoftBody({min:metrics.min,max:metrics.max,quality});
+    return {token,group,shadow,tag,morphs,arms,ankles,materials,textures,anchor:V(),dropY:null,lastState:'settled',
+      body,softSlot,softBindings:[],motionValid:false,lastPos:V(),velocity:V(),acceleration:V(),
+      lastQ:new THREE.Quaternion(),lastOmega:V(),settleFrames:0,softSignature:'',vertexDrift:0};
   }
 
   async function setRound(choices,stageId,goal) {
@@ -484,8 +511,14 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
     clearPrize();if(demo)endDemo(false);lastPrizeScreen=null;
     clearEntries();
     try{
-      for(const token of choices)entries.set(token.id,instantiate(template,token,stageId));
+      resetSoftTotals();softSamples=samplePlushVertices(template.scene);
+      let slot=0;
+      for(const token of choices)entries.set(token.id,instantiate(template,token,stageId,slot++));
+      if(entries.size)deformer.configure(entries.values().next().value.body);
+      toys.updateMatrixWorld(true);
       batchToyInstances();
+      for(const e of entries.values())bindSingleToy(e);
+      softAnimating=!reduceMotion.matches;
     }catch(error){clearEntries();throw error;}
     canvas.dataset.species=species;
     canvas.dataset.plushHeight=metrics.height.toFixed(3);
@@ -501,7 +534,9 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
     const groups=new Map();
     for(const e of entries.values())e.group.traverse(o=>{
       if(!o.isMesh||Array.isArray(o.material)||o.material.transparent||o.material.name.startsWith('Jacquard'))return;
-      const key=o.geometry.uuid+'|'+o.material.name;
+      // Same authored node and local transform only. This preserves the
+      // exact quantized GLB decode matrix in the shader's root coordinate map.
+      const key=o.geometry.uuid+'|'+o.material.name+'|'+o.name;
       if(!groups.has(key))groups.set(key,[]);
       groups.get(key).push({entry:e,object:o});
     });
@@ -522,23 +557,27 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
       }
       mesh.morphTexture&&(mesh.morphTexture.needsUpdate=true);
       mesh.instanceColor&&(mesh.instanceColor.needsUpdate=true);
-      toys.add(mesh);instances.push({mesh,objects,color,morph:!!first.morphTargetInfluences?.length});
+      toys.add(mesh);
+      const soft=deformer.bindMesh(mesh,first,objects[0].entry.group,0,{instanced:true});
+      material.dispose();
+      instances.push({mesh,objects,color,morph:!!first.morphTargetInfluences?.length,soft});
     }
   }
 
   function updateToyInstances(){
     // Update only the current prize transforms, not a second simulation.
     toys.updateMatrixWorld(true);
-    for(const {mesh,objects,color,morph} of instances){
+    for(const {mesh,objects,color,morph,soft} of instances){
       let count=0;
       for(const {entry,object} of objects)if(entry.group.visible){
         mesh.setMatrixAt(count,object.matrixWorld);
         if(color)mesh.setColorAt(count,object.material.color);
         if(morph)mesh.setMorphAt(count,object);
+        soft.slots.setX(count,entry.softSlot);
         count++;
       }
       mesh.count=count;
-      mesh.instanceMatrix.needsUpdate=true;
+      mesh.instanceMatrix.needsUpdate=true;soft.slots.needsUpdate=true;
       if(color)mesh.instanceColor.needsUpdate=true;
       if(morph)mesh.morphTexture.needsUpdate=true;
     }
@@ -585,37 +624,172 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
     return {x:(a.x*.5+.5)*width,y:(.5-a.y*.5)*height};
   }
 
-  // Resolve the visible plush silhouettes independently from the fixed
-  // educational physics. Motion is small, damped and never writes to world.
-  function resolveToyContacts(world){
-    const pairs=[];
-    for(const item of world.items){
-      const e=entries.get(item.app.id);if(!e)continue;
-      e.nextX=e.nextZ=e.nextPress=0;
-      if(item.delay<=0&&['settled','sliding'].includes(item.state))
-        pairs.push({e,x:X(item.x),z:Z(item.z),y:item.y||0});
+  // All meshes retain their exact authored local-to-root transforms. Unique
+  // labels stay unbatched; everything else keeps its original GPU instancing.
+  function bindSingleToy(e){
+    e.group.updateMatrixWorld(true);
+    e.group.traverse(o=>{
+      if(o.isMesh&&o.visible)e.softBindings.push(deformer.bindMesh(o,o,e.group,e.softSlot));
+    });
+  }
+  function rebuildSoftBody(e){
+    const previous=e.body;
+    e.body=createSoftBody({min:metrics.min,max:metrics.max,quality});
+    e.body.copyStateFrom(previous);e.motionValid=false;e.settleAge=0;e.asleep=false;e.softSignature='';
+  }
+  function samplePlushVertices(root){
+    root.updateMatrixWorld(true);
+    const inv=root.matrixWorld.clone().invert(),sample=[];
+    root.traverse(o=>{
+      if(!o.isMesh||!o.geometry.attributes.position)return;
+      const p=o.geometry.attributes.position,m=inv.clone().multiply(o.matrixWorld),step=Math.max(1,Math.ceil(p.count/5));
+      for(let i=0;i<p.count;i+=step)sample.push(V().fromBufferAttribute(p,i).applyMatrix4(m).toArray());
+    });
+    return sample;
+  }
+  const localSample=new Float32Array(3);
+  function softPoint(e,x,y,z){
+    const p=e.body.deformPoint(x,y,z,localSample);
+    return V().fromArray(p).multiplyScalar(e.group.scale.x).applyQuaternion(e.group.quaternion).add(e.group.position);
+  }
+  function updateToyAnchors(e){
+    e.anchor.copy(softPoint(e,0,.102,.088));
+    if(e.tag.visible&&e.tagPoint)e.tag.position.copy(softPoint(e,...e.tagPoint)).addScaledVector(tagUp,e.tagOffset);
+  }
+  function getJawPose(head,claw){
+    const held=!!claw.held;
+    if(!held&&claw.state!=='closing')return null;
+    const strength=held?Math.max(.35,1-claw.open):clamp((1-claw.open)*1.5,0,1);
+    if(strength<.05)return null;
+    // The three nitrile pad centers are transformed by the original rig's
+    // jaw clips. Read their actual spread/height instead of assuming a
+    // predetermined squeeze fraction for a named animation state.
+    head.updateMatrixWorld(true);
+    const axis=V(0,1,0).applyQuaternion(head.quaternion),pads=padMeshes.map(({mesh,center})=>mesh.localToWorld(center.clone()));
+    let center=V(),spread=.06*toyScale;
+    if(pads.length===3){
+      for(const p of pads)center.add(p);center.divideScalar(pads.length);
+      spread=pads.reduce((sum,p)=>sum+p.clone().sub(center).projectOnPlane(axis).length(),0)/pads.length-.005*toyScale;
+    }else{
+      center=head.localToWorld(V(0,-.289,0));
+      spread=toyScale*THREE.MathUtils.lerp(.046,.10,claw.open);
     }
-    const halfX=metrics.halfX*toyScale,halfZ=metrics.halfZ*toyScale;
-    const sx=Math.max(.04,halfX*2),sz=Math.max(.04,halfZ*2);
-    for(let i=0;i<pairs.length;i++)for(let j=i+1;j<pairs.length;j++){
-      const a=pairs[i],b=pairs[j],dx=b.x-a.x,dz=b.z-a.z;
-      if(Math.abs(a.y-b.y)>metrics.height*65)continue;
-      const distance=Math.hypot(dx/sx,dz/sz);
-      if(distance>=1)continue;
-      // Push each visual mantle half the overlap along the separating axis.
-      // With perfectly coincident bodies, a stable X-axis tie break suffices.
-      const length=Math.hypot(dx,dz),nx=length>1e-6?dx/length:1,nz=length>1e-6?dz/length:0;
-      const amount=Math.min(.013,(1-distance)*Math.min(sx,sz)*.5);
-      a.e.nextX-=nx*amount;a.e.nextZ-=nz*amount;
-      b.e.nextX+=nx*amount;b.e.nextZ+=nz*amount;
-      a.e.nextPress=Math.max(a.e.nextPress,(1-distance)*.25);
-      b.e.nextPress=Math.max(b.e.nextPress,(1-distance)*.25);
+    // Jaw normals extend along the line from the pad centroid. The physical
+    // constraint acts radially within the finite rubber contact band.
+    const radial=pads.length===3?pads[0].clone().sub(center).projectOnPlane(axis).normalize():V(1,0,0).applyQuaternion(head.quaternion);
+    return {center,axis,radial,gap:Math.max(.025*toyScale,spread),strength};
+  }
+  function solveToy(e,{floor=null,jawPose=null,neighbors=[],force=false,impact=false}={}){
+    const g=e.group,body=e.body,scale=Math.max(.1,g.scale.x),invQ=g.quaternion.clone().invert(),reduced=reduceMotion.matches;
+    const toLocal=p=>p.clone().sub(g.position).applyQuaternion(invQ).divideScalar(scale);
+    const normalLocal=v=>v.clone().applyQuaternion(invQ);
+    const dt=clamp(drawDt,1/240,.1),nowValid=e.motionValid&&softFrameGap<.25;
+    const delta=g.position.clone().sub(e.lastPos),moved=!e.motionValid||delta.lengthSq()>1e-8||1-Math.abs(e.lastQ.dot(g.quaternion))>1e-7;
+    const omega=V(),angularAccel=V();
+    if(nowValid){
+      const v=delta.divideScalar(Math.max(dt,.008)).clampLength(0,2.8);
+      e.acceleration.lerp(v.clone().sub(e.velocity).divideScalar(Math.max(dt,.008)).clampLength(0,30),.46);
+      e.velocity.copy(v);
+      const q=e.lastQ.clone().invert().multiply(g.quaternion).normalize();
+      if(q.w<0)q.set(-q.x,-q.y,-q.z,-q.w);
+      const angle=2*Math.acos(clamp(q.w,-1,1)),sin=Math.sqrt(Math.max(0,1-q.w*q.w));
+      if(sin>1e-5)omega.set(q.x,q.y,q.z).multiplyScalar(angle/(sin*Math.max(dt,.008))).clampLength(0,14);
+      angularAccel.copy(omega).sub(e.lastOmega).divideScalar(Math.max(dt,.008)).clampLength(0,55);
+      e.lastOmega.copy(omega);
+    }else{
+      e.velocity.set(0,0,0);e.acceleration.set(0,0,0);e.lastOmega.set(0,0,0);
     }
-    for(const e of entries.values()){
-      e.contactX=damped(e.contactX,clamp(e.nextX,-.013,.013),drawDt,17);
-      e.contactZ=damped(e.contactZ,clamp(e.nextZ,-.013,.013),drawDt,17);
-      e.contactPress=damped(e.contactPress,e.nextPress,drawDt,17);
+    e.lastPos.copy(g.position);e.lastQ.copy(g.quaternion);e.motionValid=true;
+    const accel=e.acceleration.clone().applyQuaternion(invQ).divideScalar(scale);
+    if(impact)accel.y=clamp(accel.y+18,-35,35);
+    const gravity=normalLocal(V(0,-9.81/scale,0));
+    const plane=floor==null?null:{normal:normalLocal(V(0,1,0)).toArray(),offset:(floor-g.position.y)/scale};
+    let jaw=null;
+    if(jawPose){
+      const center=toLocal(jawPose.center),axis=normalLocal(jawPose.axis),radial=normalLocal(jawPose.radial);
+      // Avoid squeezing every choice just because the head is closing.
+      // Gate by actual horizontal overlap and local vertical pad band.
+      if(Math.hypot(center.x/(metrics.halfX+.05),center.z/(metrics.halfZ+.05))<1.13&&Math.abs(center.y-metrics.gripY)<.13){
+        const u=V(1,0,0).projectOnPlane(axis).normalize(),v=axis.clone().cross(u);
+        jaw={center:center.toArray(),axis:axis.toArray(),angle:Math.atan2(radial.dot(v),radial.dot(u)),
+          gap:clamp(jawPose.gap/scale,.025,.13),radius:Math.max(.065,metrics.height*.4),strength:jawPose.strength};
+      }
     }
+    // Neighbor exclusion is a broad-phase ellipsoid matching the authored
+    // mantle. It supplies actual particle contacts, never offsets item.x/z.
+    const contacts=[];
+    for(const [,other] of neighbors){
+      if(other===e||!other.group.visible)continue;
+      if(g.position.distanceToSquared(other.group.position)>(metrics.radius*3.2*scale)**2)continue;
+      const center=V(0,metrics.gripY,0).multiplyScalar(other.group.scale.x).applyQuaternion(other.group.quaternion).add(other.group.position);
+      contacts.push({center:toLocal(center).toArray(),radii:[metrics.halfX*1.15,metrics.height*.40,metrics.halfZ*1.15],strength:.65});
+    }
+    const planes=[];
+    if(floor===FLOOR){
+      for(const [n,offset] of [[V(1,0,0),-.45],[V(-1,0,0),-.45],[V(0,0,1),-.287],[V(0,0,-1),-.287]]){
+        const d=(offset-n.dot(g.position))/scale;
+        if(d>-metrics.radius*2)planes.push({normal:normalLocal(n).toArray(),offset:d});
+      }
+    }
+    const signature=JSON.stringify([jaw?.center.map(x=>Math.round(x*1000)),jaw?Math.round(jaw.gap*1000):0,jaw?Math.round(jaw.strength*100):0,
+      plane?Math.round(plane.offset*1000):null,contacts.map(c=>c.center.map(v=>Math.round(v*1000))),planes.map(c=>Math.round(c.offset*1000))]);
+    const contactChanged=signature!==e.softSignature;e.softSignature=signature;
+    const dynamic=force||moved||contactChanged||!!jaw||impact||accel.lengthSq()>.08||omega.lengthSq()>.01;
+    if(dynamic){e.settleAge=0;e.asleep=false;if(body.stats.sleeping)body.wake();}
+    else e.settleAge=(e.settleAge||0)+dt;
+    if(!dynamic&&(e.asleep||body.stats.sleeping)){
+      e.asleep=true;return;
+    }
+    const before=body.stats.steps;
+    // Reduced motion snaps to a small, static physically solved pose without
+    // maintaining an animation loop. Normal mode advances fixed substeps.
+    if(reduced){
+      if(!dynamic&&e.reducedSolved)return;
+      body.reset();
+      body.step(1/30,{gravity:gravity.toArray(),floor:plane,jaw,contacts,planes});
+      e.reducedSolved=true;e.asleep=true;
+    }else{
+      body.step(softFrameGap>.25?Math.min(dt,1/30):dt,{gravity:gravity.toArray(),acceleration:accel.toArray(),
+        angularVelocity:omega.toArray(),angularAcceleration:angularAccel.toArray(),floor:plane,jaw,contacts,planes});
+      // Resting toys eventually stop even with minute numerical contact
+      // jitter: only static parameters for >1.7s can park a compressed cage.
+      e.asleep=!dynamic&&(body.stats.sleeping||e.settleAge>1.7);
+      if(!e.asleep)softAnimating=true;
+    }
+    const stats=body.stats;
+    if(stats.steps!==before||reduced){
+      softTotals.steps+=reduced?stats.steps:Math.max(0,stats.steps-before);
+      softTotals.jawHits+=stats.contactsJaw;softTotals.floorHits+=stats.contactsFloor;softTotals.neighborHits+=stats.contactsNeighbor;
+      let drift=0;
+      for(const point of softSamples){
+        const p=body.deformPoint(...point,localSample);
+        drift=Math.max(drift,Math.hypot(p[0]-point[0],p[1]-point[1],p[2]-point[2]));
+      }
+      e.vertexDrift=drift;
+      softTotals.peakVertex=Math.max(softTotals.peakVertex,drift);
+      softTotals.peakStrain=Math.max(softTotals.peakStrain,stats.maxStrain);
+      softTotals.peakDisplacement=Math.max(softTotals.peakDisplacement,stats.maxDisplacement);
+      deformer.update(e.softSlot,body);
+    }
+  }
+  function updateSoftDiagnostics(){
+    const all=[...entries.values(),...(prize?[prize.entry]:[])],reduced=reduceMotion.matches;
+    let particles=0,constraints=0,active=0,sleep=0,floor=0,jaw=0,neighbor=0,walls=0,displacement=0,strain=0,vertex=0,minVolume=1;
+    for(const e of all){
+      const s=e.body.stats;particles+=s.particles;constraints+=s.constraints;
+      if(e.group.visible){
+        if(e.asleep||s.sleeping||reduced)sleep++;else active++;
+        floor+=s.contactsFloor;jaw+=s.contactsJaw;neighbor+=s.contactsNeighbor;walls+=s.contactsWalls||0;minVolume=Math.min(minVolume,s.minVolumeRatio);
+        displacement=Math.max(displacement,s.maxDisplacement);strain=Math.max(strain,s.maxStrain);vertex=Math.max(vertex,e.vertexDrift||0);
+      }
+    }
+    const r=n=>Number.isFinite(n)?n.toFixed(6):'0';
+    const fields={softQuality:quality,softMode:reduced?'reduced':active?'active':'sleeping',softBodies:all.length,softParticles:particles,
+      softActive:active,softSleeping:sleep,softConstraints:constraints,softVolumeMin:r(minVolume),softSteps:softTotals.steps,softStrain:r(strain),softDisplacement:r(displacement),softVertex:r(vertex),
+      softFloorContacts:floor,softJawContacts:jaw,softNeighborContacts:neighbor,softWallContacts:walls,softPeakStrain:r(softTotals.peakStrain),
+      softPeakDisplacement:r(softTotals.peakDisplacement),softPeakVertex:r(softTotals.peakVertex),
+      softJawHits:softTotals.jawHits,softFloorHits:softTotals.floorHits,softNeighborHits:softTotals.neighborHits};
+    for(const [k,v] of Object.entries(fields))if(canvas.dataset[k]!==String(v))canvas.dataset[k]=String(v);
   }
 
   function placeEntry(entry,item,claw,head) {
@@ -626,7 +800,7 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
     const g=entry.group;
     g.scale.setScalar(toyScale);
     g.rotation.set(0,0,0);
-    let press=0;
+
     if(grabbed){
       vector.set(0,-gripOffset*toyScale,0).applyQuaternion(head.quaternion).add(head.position);
       if(entry.lastState!=='held'&&entry.lastState!=='chute'){
@@ -637,7 +811,7 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
         entry.graspOffset.multiplyScalar(Math.exp(-12*drawDt));vector.add(entry.graspOffset);
       }
       g.position.copy(vector);g.quaternion.copy(head.quaternion);
-      entry.dropY=g.position.y;press=.55;
+      entry.dropY=g.position.y;
     }else if(releasing){
       // Match fall origin to actual grip rather than teleporting into the
       // receiver. The subsequent 0.98s animated clone handles the chute.
@@ -645,35 +819,23 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
       const start=entry.dropY??(REST_HEAD-gripOffset*toyScale);
       g.position.set(X(claw.x),THREE.MathUtils.lerp(start,FLOOR-.065,t*t),Z(claw.z));
       g.rotation.z=claw.sway*(1-t)-.34*t*t;
-      press=.3*(1-t);
+
     }else {
       if(falling&&entry.dropY!=null){y=Math.max(FLOOR,Math.min(entry.dropY,entry.dropY-Math.max(0,item.fallFrom-item.y)*.0074));}
       if(!falling)entry.dropY=null;
-      if(entry.lastState==='falling'&&!falling)entry.settle=.85;
-      entry.settle=damped(entry.settle,0,drawDt,11);
-      g.position.set(X(item.x)+entry.contactX,y,Z(item.z)+entry.contactZ);g.rotation.y=clamp(item.tilt||0,-.26,.26)*.22;
-      if(claw.state==='closing'){
-        const dx=(X(item.x)-head.position.x)/toyScale,dz=(Z(item.z)-head.position.z)/toyScale;
-        // Ellipsoidal torso overlap limits deformation to the nearby plush.
-        const normalized=Math.hypot(dx/(metrics.halfX+.015),dz/(metrics.halfZ+.015));
-        if(normalized<1.2)press=plushContact(dx,dz,metrics.radius+.02,claw.judgement?.offset,claw.open);
-      }
-      press+=entry.settle*.22+entry.contactPress;
+      g.position.set(X(item.x),y,Z(item.z));g.rotation.y=clamp(item.tilt||0,-.26,.26)*.22;
     }
-    entry.compress=reduceMotion.matches?press:damped(entry.compress,press,drawDt,18);
-    // Authored compression morphs plus subtle volume-preserving elastic
-    // squash; clamp the feet to the felt when the plush is grounded.
-    g.scale.set(toyScale*(1-entry.compress*.035),toyScale*(1+entry.compress*.025-entry.settle*.055),toyScale*(1-entry.compress*.025));
     if(!grabbed&&!releasing)g.position.y=Math.max(FLOOR-metrics.minY*toyScale,g.position.y);
-    for(const o of entry.morphs)for(let i=0;i<o.morphTargetInfluences.length;i++)o.morphTargetInfluences[i]=entry.compress;
-    for(const o of entry.ankles)o.rotation.x=grabbed?claw.sway*2.8+(entry.compress-.55)*.18:entry.settle*.12;
-    for(const o of entry.arms)o.rotation.x=grabbed?claw.sway*1.6:entry.settle*.16;
+    // No procedural squash or preset morph in this path. The simulated
+    // cage supplies vertex deformation while the teaching engine owns root motion.
+    for(const o of entry.morphs)for(let i=0;i<o.morphTargetInfluences.length;i++)o.morphTargetInfluences[i]=0;
+    entry.impact=entry.lastState==='falling'&&!falling;
     entry.lastState=item.state;
     entry.shadow.position.set(g.position.x,FLOOR+.0017,g.position.z);
     const s=.25*toyScale;
     entry.shadow.scale.set(s,s*.8,1);
     entry.shadow.visible=!releasing && g.position.y<FLOOR+.22;
-    entry.anchor.copy(g.position).add(V(0,toyScale*.102,toyScale*.088));
+
     // A discreet, high-contrast nameplate complements embroidered badges
     // at phone widths and stays readable for multi-character chord symbols.
     const pxW=clamp(18+entry.token.label.length*10,28,entries.size>=8?Math.max(30,width*.147):Math.max(40,width*.2));
@@ -684,8 +846,8 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
       const speciesHeight=species==='bunny'?.294:species==='bear'?.2415:species==='cat'?.2654:.2687;
       // The back row nameplate sits just above its ears; the front row label
       // below its feet. Neither obscures the other row's plush or label.
-      entry.tag.position.copy(g.position).add(V(0,toyScale*(far?speciesHeight:0),far?.005:toyScale*.093))
-        .addScaledVector(tagUp,metersPerPixel*(far?12:-10));
+      entry.tagPoint=[0,far?speciesHeight:0,far?.005:.093];
+      entry.tagOffset=metersPerPixel*(far?12:-10);
       entry.tag.scale.set(pxW*metersPerPixel,21*metersPerPixel,1);
     }
     g.visible=item.delay<=0&&item.state!=='gone';
@@ -695,6 +857,8 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
   function clearPrize(){
     if(!prize)return;
     const e=prize.entry;toys.remove(e.group,e.shadow,e.tag);
+    for(const bound of e.softBindings)bound.dispose();
+    deformer.clear(e.softSlot);
     for(const mat of e.materials)mat.dispose();
     for(const tex of e.textures)tex.dispose();
     e.tag.material.dispose();prize=null;
@@ -708,10 +872,12 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
       if(!template||reduceMotion.matches){
         flashTimer=performance.now()+650;flashColor='#c4eea5';loadingProgress();return 0;
       }
-      const e=instantiate(template,detail.token,stageKey);e.tag.visible=false;e.shadow.visible=false;
+      const e=instantiate(template,detail.token,stageKey,17);e.tag.visible=false;e.shadow.visible=false;
+      bindSingleToy(e);
+      if(source){e.body.copyStateFrom(source.body);deformer.update(e.softSlot,e.body);}
       const start=source?.group.position?.toArray()||[X(detail.item?.x??10),FLOOR-.06,Z(detail.item?.z??9)];
       if(start[1]>FLOOR+.6||start[1]<FLOOR-.2)start[1]=FLOOR-.045;
-      prize={entry:e,start,t0:performance.now(),duration:handoffDuration,previous:desiredView};
+      prize={entry:e,start,t0:performance.now(),duration:handoffDuration,previous:desiredView,lastProgress:0};
       e.group.position.fromArray(start);e.group.scale.setScalar(toyScale*.94);
       if(desiredView!=='controls'){yaw=0;pitchAdjust=0;zoomLevel=1;startCamera('controls',220);}
       flashTimer=prize.t0+handoffDuration+260;flashColor='#b8efbc';
@@ -725,20 +891,33 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
   }
   function updatePrize(now){
     if(!prize)return;
-    const p=clamp((now-prize.t0)/prize.duration,0,1),q=prizePath(prize.start,p,toyScale*.94);
+    // On slow or briefly stalled devices still render the chute, receiver
+    // and collection phases in order. Normal 30fps cadence stays wall-time.
+    let p=Math.min(clamp((now-prize.t0)/prize.duration,0,1),prize.lastProgress+.27);
+    if(p>=1&&prize.lastProgress<.84)p=.91;
+    const q=prizePath(prize.start,p,toyScale*.94);
     const e=prize.entry,g=e.group;
     g.position.set(q.x,q.y,q.z);g.rotation.set(q.tilt,0,0);g.scale.setScalar(q.scale);
     e.shadow.visible=e.tag.visible=false;g.visible=true;
-    for(const o of e.morphs)for(let i=0;i<o.morphTargetInfluences.length;i++)o.morphTargetInfluences[i]=(1-p)*.24;
-    lastPrizeScreen=projectPoint(g.position.clone().add(V(0,.09*q.scale,0)));
+    solveToy(e,{floor:p>=.44&&p<.84?.16:null,force:true,impact:p>=.44&&prize.lastProgress<.44});
+    prize.lastProgress=p;
+    lastPrizeScreen=projectPoint(softPoint(e,0,.09,0));
     canvas.dataset.handoff=p<.44?'chute':p<.84?'receiver':'collect';
     const flapTime=clamp((p-.47)/.53,0,1);
     clips?.apply('Prize.Flap',flapTime);
-    if(p>=1){
-      const previous=prize.previous;canvas.dataset.handoff='complete';clearPrize();
-      canvas.dataset.handoff='complete';
-      if(previous!=='controls')startCamera(previous,220);
-    }
+    if(p>=1)finishHandoff();
+  }
+  // Adapter uses this only at a bounded timeout/offscreen fallback; it must
+  // never strand the prize or leave a stale handoff lock after grading.
+  function finishHandoff(){
+    if(!prize)return;
+    const previous=prize.previous,q=prizePath(prize.start,1,toyScale*.94);
+    const g=prize.entry.group;g.position.set(q.x,q.y,q.z);g.rotation.set(q.tilt,0,0);g.scale.setScalar(q.scale);
+    lastPrizeScreen=projectPoint(softPoint(prize.entry,0,.09,0));
+    clearPrize();canvas.dataset.handoff='complete';
+    clips?.apply('Prize.Flap',1);deformer.flush();
+    if(previous!=='controls')startCamera(previous,220);
+    loadingProgress();
   }
   function updateFlash(now){
     const amount=clamp((flashTimer-now)/650,0,1);
@@ -808,13 +987,13 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
     return null;
   }
   function isAnimating(){
-    return !!(introRequested||camDuration||prize||demo||performance.now()<flashTimer);
+    return !!(introRequested||camDuration||prize||demo||performance.now()<flashTimer||(!reduceMotion.matches&&softAnimating));
   }
 
   function render(world,claw,input={},target=null){
     if(disposed||contextLost||!roundReady||!world||!claw)return false;
     const now=performance.now();
-    drawDt=clamp((now-(lastDraw||now-16))/1000,.001,.1);lastDraw=now;
+    softFrameGap=(now-(lastDraw||now-16))/1000;drawDt=clamp(softFrameGap,.001,.1);lastDraw=now;
     canvas.dataset.clawPosition=JSON.stringify({x:+claw.x.toFixed(2),z:+claw.z.toFixed(2),state:claw.state});
     lastState=claw.state;if(claw.state!=='ready'||target){interacted=true;introRequested=false;}
     if(introRequested&&now-renderStart>2800)introRequested=false;
@@ -851,7 +1030,7 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
     }
     for(const e of entries.values()){e.group.visible=e.shadow.visible=e.tag.visible=false;}
     const active=[];
-    resolveToyContacts(world);
+
     for(const item of world.items){
       const e=entries.get(item.app.id);
       if(!e)continue;
@@ -859,13 +1038,23 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
       if(prize&&item.app.id===prize.entry.token.id){e.group.visible=e.shadow.visible=e.tag.visible=false;}
       active.push([item,e]);
     }
+    const drawStart=performance.now(),wasSoftAnimating=softAnimating;softAnimating=false;
+    const jawPose=getJawPose(head,claw);
+    for(const [item,e] of active){
+      if(!e.group.visible){e.motionValid=false;continue;}
+      solveToy(e,{floor:item.state==='chute'?null:FLOOR,jawPose,
+        neighbors:active,force:item.state!=='settled',impact:e.impact});
+      updateToyAnchors(e);
+    }
     updateDisplay(target?.label||under?.item?.app?.token?.label||goalText);
     updateToyInstances();
     updatePrize(now);
-    const drawStart=performance.now();
+    updateSoftDiagnostics();
+    deformer.flush();
+    if(softAnimating&&!wasSoftAnimating&&!reduceMotion.matches)loadingProgress();
     renderer.render(scene,camera);
     const cost=performance.now()-drawStart;
-    if(currentProfile==='auto'&&quality!=='low'&&isMobile&&drawDt>.055&&cost>22&&claw.state!=='ready'){
+    if(currentProfile==='auto'&&quality!=='low'&&isMobile&&softFrameGap<.25&&softFrameGap>.055&&cost>22&&claw.state!=='ready'){
       if(++slowFrames>=18){slowFrames=0;applyQuality('low');}
     }else slowFrames=Math.max(0,slowFrames-1);
     updateControlPoints();
@@ -876,8 +1065,8 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
       if(!e.group.visible||item.state==='held'||item.state==='chute'||item.state==='falling')continue;
       const a=projectPoint(e.anchor),t=e.tag.visible?projectPoint(e.tag.position):null;
       const h=species==='bunny'?.292:species==='bear'?.241:species==='cat'?.25:.259;
-      const top=projectPoint(e.group.position.clone().add(V(0,h*toyScale,.005)));
-      const base=projectPoint(e.group.position.clone().add(V(0,0,.087*toyScale)));
+      const top=projectPoint(softPoint(e,0,h,.005));
+      const base=projectPoint(softPoint(e,0,0,.087));
       const rad=.111*toyScale/metersPerPixel;
       const bbox={l:a.x-rad,r:a.x+rad,t:top.y-5,b:base.y+7};
       if(t){const tw=e.tag.scale.x/(2*metersPerPixel);bbox.l=Math.min(bbox.l,t.x-tw);bbox.r=Math.max(bbox.r,t.x+tw);bbox.b=Math.max(bbox.b,t.y+10);}
@@ -909,5 +1098,5 @@ export async function createMachine3D({canvas,onInvalidate=()=>{},onFailure=()=>
   function getAimPoints(){return points.map(p=>({tokenId:p.tokenId,label:p.label,x:p.x,y:p.y,worldX:p.worldX,worldZ:p.worldZ}));}
   return {setRound,resize,render,hit,getAimPoints,dispose,setQuality,getQuality:()=>quality,getQualityMode:()=>currentProfile,
     isAnimating,setView,getView:()=>desiredView,resetCamera,orbit,zoom,hitControl,notify,showDemo,isDemo:()=>!!(demo||demoLoading),
-    getHandoffPoint:()=>lastPrizeScreen};
+    getHandoffPoint:()=>lastPrizeScreen,isHandoffActive:()=>!!prize,finishHandoff};
 }

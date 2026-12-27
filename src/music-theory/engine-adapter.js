@@ -323,16 +323,27 @@ export function createLearningMachine({
           break;
         case 'prize': {
           const prize = event.item.app.token;
+          const visualRenderer=renderer;
           const delay=displayedView==='3d'&&!reduced?.matches
-            ? clip(Number(renderer?.notify?.('prize',{token:prize,item:event.item}))||0,0,1800):0;
+            ? clip(Number(visualRenderer?.notify?.('prize',{token:prize,item:event.item}))||0,0,1800):0;
           removeItem(world,event.item);
           restoreBoard();
           finishPrize(claw);
           release();
           onCue('prize');
+          // Normally the rendered handoff finishes in 980 ms. On a slow GPU
+          // it still needs a visible receiver/collection frame before the
+          // lesson opens. Wait for the renderer, with a bounded fallback if
+          // the canvas is offscreen, unavailable, or too slow.
+          const deadline=performance.now()+Math.max(delay,2800);
           const complete=()=>{
-            pendingPrize=null;pendingTimer=0;
             if (stamp!==generation||destroyed||paused) return;
+            const handingOff=delay&&renderer===visualRenderer&&displayedView==='3d'&&renderer?.isHandoffActive?.();
+            if(handingOff&&active()&&!reduced?.matches&&performance.now()<deadline){
+              pendingTimer=setTimeout(complete,65);wake();return;
+            }
+            if(handingOff)visualRenderer.finishHandoff?.();
+            pendingPrize=null;pendingTimer=0;
             status(`${prize.label} 획득!`);notifyBusy(false);
             // Callback may pause, open a modal, or replace the current mission.
             onCaught(prize,'claw');wake();
