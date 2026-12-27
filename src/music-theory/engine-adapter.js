@@ -61,7 +61,7 @@ export function arrangeLearningWorld(choices, seed) {
 export function createLearningMachine({
   canvas, canvas3d = null, cabinet = null, root, controls, display = '3d',
   onCaught = () => {}, onMiss = () => {}, onStatus = () => {},
-  onTarget = () => {}, onBusy = () => {}, onDisplay = () => {},
+  onTarget = () => {}, onBusy = () => {}, onDisplay = () => {}, onCue = () => {}, quality = 'auto',
 }) {
   if (!canvas || !controls) throw new TypeError('Learning machine requires canvas and controls.');
   const keyboardRoot = root || controls;
@@ -84,10 +84,17 @@ export function createLearningMachine({
   let displayedView = '2d', unavailable3d = false, round3d = {};
   let drawnInput = NONE;
   let last3dPaint = -Infinity, rendererVersion = 0;
+  let qualityMode = ['auto','low','medium','high'].includes(quality)?quality:'auto';
+  let pendingPrize=null, pendingTimer=0, demoLoading=false;
+  let directVector=NONE, gesture=null, pointers=new Map(), blockClickUntil=0;
+  const clip=(v,min,max)=>Math.max(min,Math.min(max,v));
+  const gestureActive=()=>displayedView==='3d' && !!renderer;
+  const mergedVector=()=>{const v=input.vector();return {dx:clip(v.dx+directVector.dx,-1,1),dz:clip(v.dz+directVector.dz,-1,1)};};
+
   const compact3d = globalThis.matchMedia?.("(pointer: coarse), (max-width: 720px)");
 
   const active = () => !destroyed && !paused && visible && !document.hidden && !!world && !!claw;
-  const locked = () => !claw || isLocked(claw) || claw.state === 'miss' || claw.state === 'prize' || !!claw.homing;
+  const locked = () => !!pendingPrize || demoLoading || !!renderer?.isDemo?.() || !claw || isLocked(claw) || claw.state === 'miss' || claw.state === 'prize' || !!claw.homing;
 
   // Abortable facade for the shared input module, whose original API does not
   // expose listener teardown. Landing input behavior remains unchanged.
@@ -182,7 +189,7 @@ export function createLearningMachine({
           onFailure: () => { if (version === rendererVersion) fail3d(); },
         });
         if (destroyed || unavailable3d || version !== rendererVersion) { created.dispose(); return; }
-        renderer = created;
+        renderer = created; renderer.setQuality?.(qualityMode);
       }
       const current = renderer;
       while (!destroyed && !unavailable3d && renderer === current && preferredView === '3d'
@@ -231,6 +238,7 @@ export function createLearningMachine({
 
   function release() {
     input.release();
+    directVector=NONE;gesture=null;pointers.clear();
     for (const button of directionButtons) button.classList.remove('is-pressed');
     autoAim = null;
     drawnInput = NONE;
@@ -256,6 +264,7 @@ export function createLearningMachine({
       target = next;
       onTarget(target);
     }
+    if(pendingPrize){status('수령함에서 인형을 꺼내고 있어요…');return;}
     if (ready) {
       const help = claw.assist ? ' · 잡기 도움 활성' : '';
       status(next ? `집게 아래: ${next.label}${help}` : `방향 버튼으로 토큰을 찾아보세요${help}.`);
@@ -307,23 +316,33 @@ export function createLearningMachine({
       switch (event.type) {
         case 'state':
           if (isLocked(claw)) release();
+          if(['dropping','closing','lifting','returning','releasing'].includes(claw.state)) onCue(claw.state);
           break;
         case 'slip':
-          status('아깝게 미끄러졌어요…');
+          onCue('slip');status('아깝게 미끄러졌어요…');
           break;
         case 'prize': {
           const prize = event.item.app.token;
+          const delay=displayedView==='3d'&&!reduced?.matches
+            ? clip(Number(renderer?.notify?.('prize',{token:prize,item:event.item}))||0,0,1800):0;
           removeItem(world,event.item);
           restoreBoard();
           finishPrize(claw);
           release();
-          status(`${prize.label} 획득!`);
-          notifyBusy(false);
-          // Callback may pause, open a modal, or replace the current mission.
-          onCaught(prize,'claw');
+          onCue('prize');
+          const complete=()=>{
+            pendingPrize=null;pendingTimer=0;
+            if (stamp!==generation||destroyed||paused) return;
+            status(`${prize.label} 획득!`);notifyBusy(false);
+            // Callback may pause, open a modal, or replace the current mission.
+            onCaught(prize,'claw');wake();
+          };
+          if(delay){pendingPrize=prize;status('수령함에서 인형을 꺼내고 있어요…');notifyBusy(true);pendingTimer=setTimeout(complete,delay);}
+          else complete();
           break;
         }
         case 'miss':
+          renderer?.notify?.('miss',{});onCue('miss');
           restoreBoard();
           release();
           status(STATUS.miss);
@@ -338,7 +357,7 @@ export function createLearningMachine({
   }
 
   function aimVector(dt) {
-    if (!autoAim) return input.vector();
+    if (!autoAim) return mergedVector();
     const dx = autoAim.x - claw.x, dz = autoAim.z - claw.z;
     if (Math.abs(dx) < .08 && Math.abs(dz) < .08) {
       autoAim = null; return NONE;
@@ -374,8 +393,8 @@ export function createLearningMachine({
     } while (remaining > .0001 && active());
     updateTarget(); notifyBusy();
     if (!active()) { if(displayedView !== '3d') paint(); lastTime = 0; return; }
-    const v = input.vector();
-    const animate = !!autoAim || !!v.dx || !!v.dz || isAnimating(world)
+    const v = mergedVector();
+    const animate = !!pendingPrize || demoLoading || !!(displayedView==='3d'&&renderer?.isAnimating?.()) || !!autoAim || !!v.dx || !!v.dz || isAnimating(world)
       || claw.state !== 'ready' || claw.homing || claw.sway !== 0 || claw.swayV !== 0;
     // The shared simulation still runs each animation tick; only expensive
     // moving 3D frames are capped to ~30fps on mobile-class viewports.
@@ -395,6 +414,7 @@ export function createLearningMachine({
 
   function setChoices(next, nextSeed=1, info={}) {
     generation += 1;
+    clearTimeout(pendingTimer);pendingTimer=0;pendingPrize=null;demoLoading=false;
     round3d = info;
     if (preferredView === '3d' && !unavailable3d) showDisplay('loading');
     cancelFrame(); release();
@@ -441,6 +461,7 @@ export function createLearningMachine({
   function pause() {
     if (destroyed) return;
     paused = true; release(); cancelFrame();
+    if(pendingPrize){clearTimeout(pendingTimer);pendingPrize=null;pendingTimer=0;}
   }
 
   function resume() {
@@ -452,16 +473,90 @@ export function createLearningMachine({
 
   function destroy() {
     if (destroyed) return;
-    destroyed = true; release(); cancelFrame();
+    destroyed = true; release(); cancelFrame();clearTimeout(pendingTimer);pendingPrize=null;
     observer?.disconnect(); intersection?.disconnect(); abort.abort();
     disposeRenderer();
     world = null; claw = null;
   }
 
-  bind(playfield || canvas,'click',event=>{
+  function setQuality(mode){
+    if(!['auto','low','medium','high'].includes(mode))return;
+    qualityMode=mode;renderer?.setQuality?.(mode);paint();wake();
+  }
+  function setView(view){
+    if(!gestureActive()||locked())return false;
+    release();renderer.setView?.(view);paint();wake();return true;
+  }
+  function resetCamera(){if(!gestureActive()||locked())return;renderer.resetCamera?.();paint();wake();}
+  function zoomCamera(factor){if(!gestureActive()||locked())return;renderer.zoom?.(factor);paint();wake();}
+  function notify(type,detail={}){
+    if(gestureActive()){renderer.notify?.(type,detail);paint();wake();}
+  }
+  async function showDemo(){
+    if(!gestureActive()||locked()||!renderer.showDemo)return false;
+    const current=renderer,stamp=generation;
+    demoLoading=true;notifyBusy(true);release();
+    try { const ok=await current.showDemo();if(renderer!==current||stamp!==generation)return false;return ok!==false; }
+    catch{return false;}
+    finally{demoLoading=false;notifyBusy();wake();}
+  }
+  const localPoint=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};};
+  const gestureNode=playfield||canvas;
+  // Touch targets on the 3D model are mapped to the same deterministic input
+  // paths as the accessible buttons. Pinch & orbit only alter the camera;
+  // they do not change the underlying physical board or learned answer.
+  bind(gestureNode,'pointerdown',event=>{
+    if(!active()||locked()||!gestureActive()||event.target!==canvas3d||event.button>0)return;
+    const p=localPoint(event);
+    pointers.set(event.pointerId,p);
+    try{gestureNode.setPointerCapture(event.pointerId);}catch{}
+    if(pointers.size>=2){
+      const [a,b]=[...pointers.values()];directVector=NONE;autoAim=null;
+      gesture={kind:'pinch',distance:Math.hypot(a.x-b.x,a.y-b.y)};blockClickUntil=performance.now()+1000;
+      event.preventDefault();wake();return;
+    }
+    let target=null;try{target=renderer.hitControl?.(p.x,p.y);}catch{}
+    gesture={kind:target==='joystick'?'joystick':target==='grab'?'grab':'tap',id:event.pointerId,start:p,prev:p,moved:false};
+    if(target){autoAim=null;blockClickUntil=performance.now()+1000;event.preventDefault();}
+  });
+  bind(gestureNode,'pointermove',event=>{
+    if(!gesture||!pointers.has(event.pointerId)||!gestureActive()||locked())return;
+    const p=localPoint(event);pointers.set(event.pointerId,p);
+    if(gesture.kind==='pinch'&&pointers.size>=2){
+      const [a,b]=[...pointers.values()];const distance=Math.hypot(a.x-b.x,a.y-b.y);
+      if(gesture.distance>4&&distance>4)renderer.zoom?.(clip(distance/gesture.distance,.8,1.25));
+      gesture.distance=distance;blockClickUntil=performance.now()+1000;event.preventDefault();wake();return;
+    }
+    if(event.pointerId!==gesture.id)return;
+    const dx=p.x-gesture.start.x,dy=p.y-gesture.start.y;
+    if(gesture.kind==='joystick'){
+      directVector={dx:Math.abs(dx)<3?0:clip(dx/30,-1,1),dz:Math.abs(dy)<3?0:clip(-dy/30,-1,1)};
+      autoAim=null;gesture.moved=true;
+    }else if(gesture.kind!=='grab'&&(gesture.moved||Math.hypot(dx,dy)>8)){
+      gesture.kind='orbit';gesture.moved=true;renderer.orbit?.(p.x-gesture.prev.x,p.y-gesture.prev.y);
+    }
+    gesture.prev=p;
+    if(gesture.kind!=='tap'){blockClickUntil=performance.now()+1000;event.preventDefault();wake();}
+  });
+  function pointerEnd(event,cancelled=false){
+    if(!pointers.has(event.pointerId))return;
+    const g=gesture;const pt=localPoint(event);pointers.delete(event.pointerId);
+    const kind=g?.kind;directVector=NONE;
+    if(kind==='pinch'&&pointers.size){gesture={kind:'orbit',id:[...pointers.keys()][0],start:[...pointers.values()][0],prev:[...pointers.values()][0],moved:true};}
+    else {gesture=null;pointers.clear();}
+    if(kind==='grab'&&!cancelled&&Math.hypot(pt.x-g.start.x,pt.y-g.start.y)<18)grab();
+    // Pointer capture retargets click to playfield. Make taps directly use
+    // the shared aim path, and suppress the subsequent synthesized click.
+    if(kind==='tap'&&!cancelled)aimAt(pt.x,pt.y);
+    blockClickUntil=performance.now()+450;
+    try{gestureNode.releasePointerCapture(event.pointerId);}catch{}
+    wake();
+  }
+  bind(gestureNode,'pointerup',e=>pointerEnd(e));
+  bind(gestureNode,'pointercancel',e=>pointerEnd(e,true));
+  bind(gestureNode,'lostpointercapture',e=>pointerEnd(e,true));
+  function aimAt(px,py){
     if (!active() || locked()) return;
-    const bounds = canvas.getBoundingClientRect();
-    const px = event.clientX-bounds.left, py = event.clientY-bounds.top;
     let hit;
     if (renderer && displayedView === '3d') {
       try { hit = renderer.hit(px,py); } catch { fail3d(); return; }
@@ -476,6 +571,10 @@ export function createLearningMachine({
     }
     grabButton?.focus({preventScroll:true});
     wake();
+  }
+  bind(gestureNode,'click',event=>{
+    if(performance.now()<blockClickUntil&&event.detail!==0)return;
+    const p=localPoint(event);aimAt(p.x,p.y);
   });
   bind(window,'blur',()=>{release();});
   bind(document,'visibilitychange',()=>{
@@ -495,8 +594,10 @@ export function createLearningMachine({
 
   showDisplay('2d');
   return {
-    setChoices,reset,pause,resume,destroy,grab,select,setDisplay,
+    setChoices,reset,pause,resume,destroy,grab,select,setDisplay,setQuality,setView,resetCamera,zoomCamera,notify,showDemo,
     get display(){return displayedView;},
+    get quality(){return renderer?.getQuality?.()||qualityMode;},
+    get view(){return renderer?.getView?.()||'cabinet';},
     get busy(){return locked();},
     get target(){return target;},
   };

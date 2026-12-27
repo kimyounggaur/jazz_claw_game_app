@@ -1,0 +1,182 @@
+[
+  {
+    "file": "lounge.glb",
+    "bytes": 398144,
+    "triangles": 30596,
+    "sourceTriangles": 262600,
+    "vertices": 27771,
+    "master": "A03_Jazz_Lounge.glb",
+    "profile": "room",
+    "nodes": 23,
+    "animations": []
+  },
+  {
+    "file": "target-ring.glb",
+    "bytes": 28876,
+    "triangles": 4172,
+    "sourceTriangles": 5712,
+    "vertices": 2996,
+    "master": "U01_Target_Ring.glb",
+    "profile": "tool",
+    "nodes": 2,
+    "animations": []
+  },
+  {
+    "file": "studio-keys.glb",
+    "bytes": 173560,
+    "triangles": 4930,
+    "sourceTriangles": 19108,
+    "vertices": 5235,
+    "master": "U02_Studio_Keys_F3_A5.glb",
+    "profile": "tool",
+    "nodes": 48,
+    "animations": [
+      "Keys.Cmaj7"
+    ]
+  },
+  {
+    "file": "chord-rack.glb",
+    "bytes": 102936,
+    "triangles": 7290,
+    "sourceTriangles": 23872,
+    "vertices": 8867,
+    "master": "U03_Chord_Rack.glb",
+    "profile": "tool",
+    "nodes": 26,
+    "animations": []
+  },
+  {
+    "file": "tension-rack.glb",
+    "bytes": 71624,
+    "triangles": 5500,
+    "sourceTriangles": 17276,
+    "vertices": 6529,
+    "master": "U04_Tension_Rack.glb",
+    "profile": "tool",
+    "nodes": 14,
+    "animations": []
+  },
+  {
+    "file": "voice-rack.glb",
+    "bytes": 134336,
+    "triangles": 9346,
+    "sourceTriangles": 29896,
+    "vertices": 11502,
+    "master": "U05_Voice_Rack.glb",
+    "profile": "tool",
+    "nodes": 38,
+    "animations": []
+  },
+  {
+    "file": "cadence-rack.glb",
+    "bytes": 96880,
+    "triangles": 8628,
+    "sourceTriangles": 21890,
+    "vertices": 9956,
+    "master": "U06_Cadence_Rack.glb",
+    "profile": "tool",
+    "nodes": 20,
+    "animations": []
+  },
+  {
+    "file": "first-chord.glb",
+    "bytes": 1545848,
+    "triangles": 113510,
+    "sourceTriangles": 362384,
+    "vertices": 92130,
+    "master": "A02_First_Chord.glb",
+    "profile": "demo",
+    "nodes": 93,
+    "animations": [
+      "Catch.B"
+    ]
+  },
+  {
+    "file": "players.glb",
+    "bytes": 754208,
+    "triangles": 47753,
+    "sourceTriangles": 96422,
+    "vertices": 31191,
+    "master": "A04_Players.glb",
+    "profile": "demo",
+    "nodes": 45,
+    "animations": []
+  },
+  {
+    "file": "blank-bear.glb",
+    "bytes": 231068,
+    "triangles": 11210,
+    "sourceTriangles": 21426,
+    "vertices": 7121,
+    "master": "T39_Bear_Blank.glb",
+    "profile": "blank",
+    "nodes": 11,
+    "animations": []
+  },
+  {
+    "file": "blank-bunny.glb",
+    "bytes": 227420,
+    "triangles": 10744,
+    "sourceTriangles": 21322,
+    "vertices": 6893,
+    "master": "T40_Bunny_Blank.glb",
+    "profile": "blank",
+    "nodes": 11,
+    "animations": []
+  },
+  {
+    "file": "blank-cat.glb",
+    "bytes": 230592,
+    "triangles": 10871,
+    "sourceTriangles": 21782,
+    "vertices": 6993,
+    "master": "T41_Cat_Blank.glb",
+    "profile": "blank",
+    "nodes": 11,
+    "animations": []
+  },
+  {
+    "file": "blank-penguin.glb",
+    "bytes": 186944,
+    "triangles": 8554,
+    "sourceTriangles": 18086,
+    "vertices": 5510,
+    "master": "T42_Penguin_Blank.glb",
+    "profile": "blank",
+    "nodes": 8,
+    "animations": []
+  },
+  {
+    "file": "accessory-bow.glb",
+    "bytes": 144864,
+    "triangles": 1456,
+    "sourceTriangles": 3008,
+    "vertices": 1002,
+    "master": "T43_Bow.glb",
+    "profile": "accessory",
+    "nodes": 1,
+    "animations": []
+  },
+  {
+    "file": "accessory-beret.glb",
+    "bytes": 146220,
+    "triangles": 1809,
+    "sourceTriangles": 3702,
+    "vertices": 1339,
+    "master": "T44_Beret.glb",
+    "profile": "accessory",
+    "nodes": 1,
+    "animations": []
+  },
+  {
+    "file": "accessory-fedora.glb",
+    "bytes": 163288,
+    "triangles": 3109,
+    "sourceTriangles": 7096,
+    "vertices": 2333,
+    "master": "T45_Fedora.glb",
+    "profile": "accessory",
+    "nodes": 1,
+    "animations": []
+  }
+]

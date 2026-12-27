@@ -33,6 +33,7 @@
           <div class="hero-actions">
             <button id="start-button" type="button" class="button primary">학습 시작 <span aria-hidden="true">→</span></button>
             <button id="resume-button" type="button" class="button secondary" hidden>이어 하기</button>
+            <button id="open-collection" class="button secondary" type="button">인형 도감 <span id="collection-count">0/40</span></button>
           </div>
         </div>
         <div class="hero-scene">
@@ -67,6 +68,24 @@
           <div class="machine-toolbar">
             <span id="machine-view-label" class="view-label" role="status">2D 화면</span>
             <button type="button" id="machine-view-toggle" class="button view-toggle" aria-pressed="false">3D로 보기</button>
+            <details class="machine-options" id="machine-options">
+              <summary aria-label="그래픽 및 카메라 설정">3D 설정</summary>
+              <div class="machine-options-body">
+                <div class="option-line"><label for="quality-select">화질</label>
+                  <select id="quality-select"><option value="auto">자동</option><option value="low">절전</option><option value="medium">표준</option><option value="high">고품질</option></select>
+                </div>
+                <output id="quality-effective" class="quality-effective"></output>
+                <div class="option-line"><span>카메라</span><div class="camera-buttons">
+                  <button id="view-room" data-camera="room" type="button">라운지</button>
+                  <button id="view-cabinet" data-camera="cabinet" type="button" aria-pressed="true">기계</button>
+                  <button id="view-controls" data-camera="controls" type="button">조작대</button>
+                </div></div>
+                <div class="camera-zoom"><button id="camera-zoom-out" type="button" aria-label="축소">−</button><button id="camera-reset" type="button">시점 초기화</button><button id="camera-zoom-in" type="button" aria-label="확대">+</button></div>
+                <label class="vibrate-label"><input type="checkbox" id="vibration-toggle"> 잡기·획득 진동</label>
+                <button id="demo-button" type="button" class="button secondary">3D 잡기 시연</button>
+                <button id="play-collection" type="button" class="button text-button">인형 도감</button>
+              </div>
+            </details>
           </div>
           <div class="cabinet" id="cabinet" data-renderer="2d">
             <div class="cabinet-header"><div class="cabinet-dots" aria-hidden="true"><i></i><i></i><i></i></div><span>JAZZ CLAW</span><span class="cabinet-sign" aria-hidden="true">♪</span></div>
@@ -92,6 +111,7 @@
 
         <section class="rack-panel panel" aria-labelledby="rack-title">
           <div class="panel-heading"><h2 id="rack-title">나의 조합판</h2><button id="reset-mission" class="button text-button small-button" type="button">다시 놓기</button></div>
+          <div class="learning-preview" id="rack-3d-wrap"><canvas id="rack-3d" class="learning-canvas rack-3d" width="520" height="180" aria-hidden="true"></canvas></div>
           <div id="slots" class="slots" aria-label="화음과 진행 구성 칸"></div>
           <div class="rack-actions">
             <button id="listen-combo" class="button audio-button" type="button"><span aria-hidden="true">▶</span> 내 조합 듣기</button>
@@ -99,7 +119,7 @@
           </div>
           <p id="feedback" class="feedback" role="status" aria-atomic="true"></p>
         </section>
-        <details class="help-panel play-help"><summary>조작 안내</summary><p>인형을 누르면 그 위치로 집게가 이동해요. 방향 버튼과 방향키 또는 W·A·S·D로도 움직일 수 있어요. 스페이스바나 잡기 버튼으로 인형을 잡아요. 집게가 놓쳐도 음악 답안에는 반영되지 않아요. 3D 화면이 느리거나 조작이 어려우면 2D 화면이나 목록에서 인형 선택을 이용하세요.</p></details>
+        <details class="help-panel play-help"><summary>조작 안내</summary><p>인형을 누르면 그 위치로 집게가 이동해요. 방향 버튼과 방향키 또는 W·A·S·D로도 움직일 수 있어요. 스페이스바나 잡기 버튼으로 인형을 잡아요. 3D 설정에서 조작대나 라운지 시점으로 바꾸고, 화면을 드래그하거나 두 손가락으로 확대할 수 있어요. 집게가 놓쳐도 음악 답안에는 반영되지 않아요. 3D 화면이 느리거나 조작이 어려우면 2D 화면이나 목록에서 인형 선택을 이용하세요.</p></details>
       </div>
     </section>
   </main>
@@ -108,6 +128,7 @@
     <div class="result-heading"><span class="lesson-tag">화음 확인</span><button id="result-close" class="close-button button" type="button" aria-label="결과 닫기">×</button></div>
     <h2 id="result-title">결과</h2>
     <p id="result-notes" class="result-notes"></p>
+    <div class="learning-preview" id="piano-3d-wrap"><canvas id="piano-3d" class="learning-canvas piano-3d" width="520" height="132" aria-hidden="true"></canvas></div>
     <div id="result-keyboard" class="piano-keyboard" aria-label="구성음이 표시된 피아노 건반"></div>
     <p id="result-explanation" class="result-explanation"></p>
     <div class="result-audio">
@@ -118,6 +139,17 @@
       <button id="result-retry" class="button secondary" type="button">다시 연습</button>
       <button id="result-next" class="button primary" type="button">다음 문제 <span aria-hidden="true">→</span></button>
     </div>
+  </dialog>
+  <dialog id="collection-dialog" class="collection-dialog" aria-labelledby="collection-title">
+    <div class="result-heading"><h2 id="collection-title">인형 도감</h2><button id="collection-close" class="button close-button" type="button" aria-label="인형 도감 닫기">×</button></div>
+    <p class="collection-progress" id="collection-progress" aria-live="polite"></p>
+    <div class="collection-viewer"><canvas id="collection-3d" class="learning-canvas collection-3d" width="520" height="230" aria-hidden="true"></canvas><p id="collection-3d-status" aria-live="polite">3D 전시 준비 중</p></div>
+    <div class="collection-controls">
+      <label for="collection-species">모델 보기 <select id="collection-species"><option value="all">전체 캐릭터</option><option value="bear">곰</option><option value="bunny">토끼</option><option value="cat">고양이</option><option value="penguin">펭귄</option></select></label>
+      <label><input id="collection-accessory" type="checkbox" checked> 모자·리본 착용</label>
+    </div>
+    <label class="collection-filter" for="collection-filter">학습 단계 <select id="collection-filter"><option value="all">전체</option><option value="jazz-chord">재즈 코드</option><option value="tension">텐션</option><option value="guide-tone">가이드톤</option><option value="ii-v-i">투파이브원</option></select></label>
+    <div id="collection-list" class="collection-list" role="list" aria-label="수집한 인형 및 미수집 인형"></div>
   </dialog>
   <p id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
   <script type="importmap">{"imports":{"three":"./vendor/three/three.module.min.js","three/addons/":"./vendor/three/addons/"}}</script>

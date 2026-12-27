@@ -4,8 +4,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-const [source,lib]=process.argv.slice(2);
+const [source,lib,version]=process.argv.slice(2);
 if (!source || !lib) throw Error('Specify GLB and meshoptimizer directories');
 const {MeshoptEncoder:E}=await import(pathToFileURL(path.resolve(lib,'meshopt_encoder.module.js')));
 const {MeshoptSimplifier:S}=await import(pathToFileURL(path.resolve(lib,'meshopt_simplifier.module.js')));
@@ -33,7 +34,10 @@ function jpeg(im,name,dim){
 from PIL import Image,ImageFilter
 im=Image.open(io.BytesIO(sys.stdin.buffer.read())).convert('RGB')
 im.thumbnail((int(sys.argv[1]),int(sys.argv[1])), Image.Resampling.LANCZOS)
-out=io.BytesIO(); im.save(out,'JPEG',quality=int(sys.argv[2]),optimize=True,subsampling=0)
+out=io.BytesIO()
+try: im.save(out,'JPEG',quality=int(sys.argv[2]),optimize=True,subsampling=0)
+except OSError:
+ out=io.BytesIO(); im.save(out,'JPEG',quality=int(sys.argv[2]),optimize=False,subsampling=0)
 sys.stdout.buffer.write(out.getvalue())`;
  const normal=name==='pileNormal';
  const r=spawnSync('python',['-c',script,''+dim,normal?'91':'84'],{input:im,maxBuffer:8e6});
@@ -49,8 +53,29 @@ function getAcc(d,bin,i){
  return dst;
 }
 function canonical(x){if(x===null||typeof x!=='object')return JSON.stringify(x);if(Array.isArray(x))return '['+x.map(canonical).join(',')+']';return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}'}
-function optimize(name,dest,toy){
+// Retain only authored lounge nodes with their declared transforms and hierarchy.
+// Avoid duplicated cabinet/toy geometry: A03 is reconstructed from live machine + lounge.
+function extractLounge(src){
+ const root=src.scenes[src.scene??0].nodes[0];
+ src.nodes[root].children=src.nodes[root].children.filter(i=>/^R\d{2}_/.test(src.nodes[i].name));
+ const usedNodes=new Set(),usedMeshes=new Set(),usedMaterials=new Set(),usedTextures=new Set(),usedImages=new Set();
+ const visit=i=>{if(usedNodes.has(i))return;usedNodes.add(i);const n=src.nodes[i];if(n.mesh!=null)usedMeshes.add(n.mesh);(n.children??[]).forEach(visit);};
+ visit(root);
+ for(const i of usedMeshes)for(const p of src.meshes[i].primitives)usedMaterials.add(p.material);
+ const visitTextures=(o,cb)=>{for(const [k,v] of Object.entries(o))if(v&&typeof v==='object'){if(k.endsWith('Texture')&&'index'in v)cb(v);else visitTextures(v,cb);}};
+ for(const i of usedMaterials)visitTextures(src.materials[i],v=>usedTextures.add(v.index));
+ for(const i of usedTextures)usedImages.add(src.textures[i].source);
+ const compact=(field,used)=>{const map=new Map();src[field]=src[field].filter((_,i)=>{if(!used.has(i))return false;map.set(i,map.size);return true;});return map;};
+ const ni=compact('nodes',usedNodes),mi=compact('meshes',usedMeshes),mai=compact('materials',usedMaterials),ti=compact('textures',usedTextures),ii=compact('images',usedImages);
+ for(const n of src.nodes){if(n.mesh!=null)n.mesh=mi.get(n.mesh);if(n.children)n.children=n.children.map(i=>ni.get(i));}
+ for(const mesh of src.meshes)for(const p of mesh.primitives)p.material=mai.get(p.material);
+ for(const m of src.materials)visitTextures(m,v=>{v.index=ti.get(v.index)});
+ for(const t of src.textures)t.source=ii.get(t.source);
+ src.scenes=[{nodes:[ni.get(root)],name:'Jazz Lounge — original room furnishings R01–R10'}];src.scene=0;
+}
+function optimize(name,dest,toy,profile='default'){
  const [src,bin]=load(name);
+ if(profile==='room')extractLounge(src);
  const d={...src,asset:{version:'2.0',generator:'Jazz Claw • Mobile derivatives / meshoptimizer'},accessors:[],bufferViews:[]};
  const parts=[];let offset=0,virtual=0;
  function push(buf){
@@ -110,12 +135,13 @@ function optimize(name,dest,toy){
   const n=im.name, isLabel=toy&&!['pileNormal','pileCloud'].includes(n);
   let img=isLabel?blankimage:imageData(src,bin,im);
   let key=isLabel?'Blank':n;
-  if(imkeys.has(key)){ir.push(imkeys.get(key));continue;}
-  const dim=toy?(n==='pileNormal'?128:n==='pileCloud'?128:256): (n==='mural'?512:n==='walnut'?512:256);
+  const hash=profile==='default'?key:key+':'+createHash('sha1').update(img).digest('hex');
+  if(imkeys.has(hash)){ir.push(imkeys.get(hash));continue;}
+  const dim=toy?(n==='pileNormal'?128:n==='pileCloud'?128:256): (n==='mural'?512:n==='walnut'?512:profile==='room'?256:profile==='demo'&&['pileCloud','pileNormal'].includes(n)?128:256);
   img=jpeg(img,key,dim);
   const bvi=d.bufferViews.push({buffer:0,byteOffset:push(img),byteLength:img.length})-1;
   const nd=d.images.push({name:key,bufferView:bvi,mimeType:'image/jpeg'})-1;
-  imkeys.set(key,nd);ir.push(nd);
+  imkeys.set(hash,nd);ir.push(nd);
  }
  if(!d.images.length)delete d.images;
  const tx=[];const txmap=new Map();d.textures=[];
@@ -141,6 +167,7 @@ function optimize(name,dest,toy){
  let triBefore=0,triAfter=0,totalVerts=0;
  function process(p,meshName){
   const material=matremap[p.material], mat=d.materials[material];
+  const soft=toy||(profile==='demo'&&(/^(Ankle|Bib|Core|Ear|Face|Shoulder|Tail|Ribbon|Beret|Fedora)/.test(meshName)||p.targets?.length))||profile==='accessory';
   const attributes=Object.fromEntries(Object.entries(p.attributes).filter(([k])=>k!=='TEXCOORD_1'&&(k!=='TEXCOORD_0'||JSON.stringify(mat).includes('Texture'))));
   // Read original vertex attributes, including morph-target deltas.
   const attribs=Object.entries(attributes).map(([k,i])=>({k,n:maps[src.accessors[i].type],a:getAcc(src,bin,i),type:src.accessors[i].type}));
@@ -150,8 +177,8 @@ function optimize(name,dest,toy){
   // Weld identical/shallow float discrepancies at attribute seams to give the simplifier meaningful topology.
   const oldN=attribs[0].a.length/attribs[0].n,used=new Map(),reverse=[],map=new Uint32Array(oldN);
   // Collapse positional seams on the cabinet, then restore the original hard-edge normals.
-  const protectedDetail=!toy&&(meshName==='Backdrop'||/City screenprint|Backlit logotype|Amber LED|Filament/.test(mat.name));
-  const mergeNormals=!toy&&!protectedDetail, normal=attribs.find(a=>a.k==='NORMAL').a, nOptions=[];
+  const protectedDetail=!soft&&(meshName==='Backdrop'||/City screenprint|Backlit logotype|Amber LED|Filament/.test(mat.name));
+  const mergeNormals=!soft&&!protectedDetail, normal=attribs.find(a=>a.k==='NORMAL').a, nOptions=[];
   const q=(name,value)=>Math.round(value*(name.includes('POSITION')?500000:name.includes('NORMAL')?2000:20000));
   for(let i=0;i<oldN;i++){
    const key=attribs.filter(a=>!mergeNormals||a.k!=='NORMAL').map(({k,n,a})=>Array.from(a.subarray(i*n,i*n+n),x=>q(k,x)).join(',')).join(';');
@@ -172,9 +199,9 @@ function optimize(name,dest,toy){
   // Small claws, letterforms and ornament details have tighter limits.
   const position=attribs.find(a=>a.k==='POSITION').a;
   const scale=S.getScale(position,3);
-  const cap=toy?.00046:meshName.startsWith('Display.LED')?.00045:meshName.startsWith('Claw.')?.00065:meshName.startsWith('Gantry.')?.0015:meshName==='Lower skirt'?.0020:.0016;
-  const err=Math.min(cap,scale*(toy?.012:.025));
-  const ratio=toy?.37:.16;
+  const cap=soft?.00046:profile==='room'?.0038:profile==='tool'?.0010:meshName.startsWith('Display.LED')?.00045:meshName.startsWith('Claw.')?.00065:meshName.startsWith('Gantry.')?.0015:meshName==='Lower skirt'?.0020:.0016;
+  const err=Math.min(cap,scale*(soft?.012:profile==='room'?.05:.025));
+  const ratio=soft?.37:profile==='room'?.10:profile==='tool'?.23:.16;
   let reduced=welded;
   if(!protectedDetail&&welded.length>72){
    [reduced]=S.simplify(welded,position,3,Math.max(24,Math.floor(welded.length*ratio/3)*3),err,['ErrorAbsolute']);
@@ -215,7 +242,7 @@ function optimize(name,dest,toy){
   return final;
  }
  d.meshes=src.meshes.map(m=>({...m, name:toy&&m.name.startsWith('Bib |')?'Bib':m.name,primitives:m.primitives.map(p=>process(p,m.name))}));
- if(toy)for(const node of d.nodes){if(node.name.startsWith('Bib |')){node.name='Bib';if(node.extras)node.extras.label='Blank';}if(node.extras?.species){node.name=dest;node.extras.label='Blank';}}
+ if(toy&&profile==='default')for(const node of d.nodes){if(node.name.startsWith('Bib |')){node.name='Bib';if(node.extras)node.extras.label='Blank';}if(node.extras?.species){node.name=dest;node.extras.label='Blank';}}
  if(src.animations){
   const mapped=new Map(),conv=i=>{if(!mapped.has(i)){const a=src.accessors[i];mapped.set(i,accessor(getAcc(src,bin,i),a.type,'ANIM',a));}return mapped.get(i);};
   d.animations=src.animations.map(a=>({...a,samplers:a.samplers.map(s=>({...s,input:conv(s.input),output:conv(s.output)}))}));
@@ -225,8 +252,37 @@ function optimize(name,dest,toy){
  d.buffers=[{byteLength:offset},{byteLength:virtual,extensions:{EXT_meshopt_compression:{fallback:true}}}];
  const result=glb(d,Buffer.concat(parts));
  fs.writeFileSync(path.join(out,dest+'.glb'),result);
- const stats={file:dest+'.glb',bytes:result.length,triangles:triAfter,sourceTriangles:triBefore,vertices:totalVerts};
+ const stats={file:dest+'.glb',bytes:result.length,triangles:triAfter,sourceTriangles:triBefore,vertices:totalVerts,...(profile!=='default'?{master:name+'.glb',profile,nodes:d.nodes.length,animations:(d.animations??[]).map(a=>a.name)}:{})};
  console.log(stats);return stats;
+}
+// Extra assets in the full remaster. Use a separate profile and manifest;
+// invoking without --v3 reproduces the existing five mobile base models.
+if(version==='--v3'){
+ const targets=[
+ ['A03_Jazz_Lounge','lounge',false,'room'],
+ ['U01_Target_Ring','target-ring',false,'tool'],
+ ['U02_Studio_Keys_F3_A5','studio-keys',false,'tool'],
+ ['U03_Chord_Rack','chord-rack',false,'tool'],
+ ['U04_Tension_Rack','tension-rack',false,'tool'],
+ ['U05_Voice_Rack','voice-rack',false,'tool'],
+ ['U06_Cadence_Rack','cadence-rack',false,'tool'],
+ ['A02_First_Chord','first-chord',false,'demo'],
+ ['A04_Players','players',false,'demo'],
+ ['T39_Bear_Blank','blank-bear',true,'blank'],
+ ['T40_Bunny_Blank','blank-bunny',true,'blank'],
+ ['T41_Cat_Blank','blank-cat',true,'blank'],
+ ['T42_Penguin_Blank','blank-penguin',true,'blank'],
+ ['T43_Bow','accessory-bow',false,'accessory'],
+ ['T44_Beret','accessory-beret',false,'accessory'],
+ ['T45_Fedora','accessory-fedora',false,'accessory'],
+ ];
+ const wanted=process.argv.slice(5);
+ const stats=targets.filter(t=>!wanted.length||wanted.includes(t[1])).map(args=>optimize(...args));
+ let prior=[];
+ if(wanted.length&&fs.existsSync(path.join(out,'stats-v3.json')))prior=JSON.parse(fs.readFileSync(path.join(out,'stats-v3.json'),'utf8'));
+ const map=new Map(prior.map(s=>[s.file,s]));stats.forEach(s=>map.set(s.file,s));
+ fs.writeFileSync(path.join(out,'stats-v3.json'),JSON.stringify([...map.values()],null,2)+'\n');
+ process.exit(0);
 }
 // Palette strictly from original 38 labeled authored toys.
 const palette={};const stageBySpecies={Bear:'jazz-chord',Bunny:'tension',Cat:'guide-tone',Penguin:'ii-v-i'};
