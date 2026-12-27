@@ -23,7 +23,7 @@ with sync_playwright() as p:
     errors=[];responses=[]
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.on('response',lambda r:responses.append((r.status,r.url)) if r.status>=400 else None)
-    page.goto(url+'/');page.wait_for_selector('.stage-card')
+    page.goto(url+'/?view=2d');page.wait_for_selector('.stage-card')
     assert page.locator('.stage-card').count()==4
     assert page.locator('.stage-card').nth(1).is_disabled()
     page.evaluate("""() => { sessionStorage.setItem('lesson-claw-machine:shelf','["original"]'); window.qaEvents=[]; for(const event of ['token-caught','answer-checked','stage-complete','mission-open','audio-played']) document.addEventListener('music-theory:'+event,e=>window.qaEvents.push([event,e.detail])); }""")

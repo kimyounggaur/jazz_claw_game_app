@@ -20,7 +20,7 @@ with sync_playwright() as p:
     page=browser.new_page(viewport={'width':390,'height':844})
     page.on('pageerror',lambda e: print('PAGE ERROR',e,flush=True))
     page.add_init_script("""window.musicEvents = []; for (const name of ['token-caught','answer-checked']) document.addEventListener('music-theory:'+name, e => musicEvents.push({name,detail:e.detail}));""")
-    page.goto(f'http://127.0.0.1:{PORT}/')
+    page.goto(f'http://127.0.0.1:{PORT}/?view=2d')
     page.locator('#start-button').click()
     page.locator('#machine-canvas').wait_for(state='visible')
     page.locator('#grab-button').click()

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#263034">
+  <meta name="theme-color" content="#152e29">
   <meta name="description" content="음과 화음을 직접 뽑아 재즈화성학을 단계별로 배우는 음악이론 게임">
   <title>재즈 인형뽑기 · 레슨디자이너 음악이론</title>
   <link rel="stylesheet" href="./app.css">
@@ -35,16 +35,9 @@
             <button id="resume-button" type="button" class="button secondary" hidden>이어 하기</button>
           </div>
         </div>
-        <div class="hero-scene" aria-hidden="true">
-          <div class="hero-machine">
-            <div class="hero-machine-header"><i></i><i></i><i></i><span>JAZZ CLAW</span></div>
-            <div class="hero-window">
-              <span class="hero-rail"></span><span class="hero-claw"></span>
-              <div class="hero-token radius-1">C</div><div class="hero-token radius-2">E</div><div class="hero-token radius-3">G</div><div class="hero-token radius-4">B</div>
-            </div>
-            <div class="hero-machine-base"><span></span><i></i></div>
-          </div>
-          <div class="hero-ticket">Cmaj7 <span> C · E · G · B</span></div>
+        <div class="hero-scene">
+          <img class="hero-art" src="./assets/3d/hero.webp" width="720" height="855" alt="재즈 클럽의 금빛 인형뽑기 기계, 집게로 B음 곰 인형을 들어 올린 모습" fetchpriority="high">
+          <div class="hero-ticket" aria-hidden="true">Cmaj7 <span>C · E · G · B</span></div>
         </div>
       </div>
       <div class="map-heading"><h2>학습 단계</h2><span class="map-hint">완료한 단계는 다시 연습할 수 있어요.</span></div>
@@ -71,9 +64,16 @@
         </section>
 
         <section class="machine-panel" aria-label="인형뽑기 기계">
-          <div class="cabinet">
+          <div class="machine-toolbar">
+            <span id="machine-view-label" class="view-label" role="status">2D 화면</span>
+            <button type="button" id="machine-view-toggle" class="button view-toggle" aria-pressed="false">3D로 보기</button>
+          </div>
+          <div class="cabinet" id="cabinet" data-renderer="2d">
             <div class="cabinet-header"><div class="cabinet-dots" aria-hidden="true"><i></i><i></i><i></i></div><span>JAZZ CLAW</span><span class="cabinet-sign" aria-hidden="true">♪</span></div>
-            <div class="cabinet-window"><canvas id="machine-canvas" width="480" height="420" aria-hidden="true"></canvas></div>
+            <div class="cabinet-window" id="machine-window">
+              <canvas id="machine-canvas" width="480" height="420" aria-hidden="true"></canvas>
+              <canvas id="machine-3d-canvas" width="480" height="420" aria-hidden="true"></canvas>
+            </div>
             <p id="machine-status" class="machine-status">집게를 원하는 토큰으로 옮겨 주세요.</p>
             <div class="controls" id="controls" aria-label="집게 조작" role="group">
               <div class="dpad" aria-label="집게 방향 버튼" role="group">
@@ -85,7 +85,7 @@
               </div>
               <div class="grab-wrap"><button id="grab-button" class="grab-button" type="button" data-action="grab">잡기<span>SPACE</span></button></div>
             </div>
-            <button id="list-toggle" class="list-toggle" type="button" aria-expanded="false" aria-controls="token-list">목록에서 토큰 선택 <span aria-hidden="true">⌄</span></button>
+            <button id="list-toggle" class="list-toggle" type="button" aria-expanded="false" aria-controls="token-list">목록에서 인형 선택 <span aria-hidden="true">⌄</span></button>
           </div>
           <div id="token-list" class="token-list panel" aria-label="선택할 수 있는 토큰" hidden></div>
         </section>
@@ -99,7 +99,7 @@
           </div>
           <p id="feedback" class="feedback" role="status" aria-atomic="true"></p>
         </section>
-        <details class="help-panel play-help"><summary>조작 안내</summary><p>방향키 또는 W·A·S·D로 움직이고, 스페이스바로 잡아요. 집게를 놓쳤다면 다시 도전하세요. 잡기를 실패해도 학습 답안이 틀린 것으로 처리되지 않아요.</p></details>
+        <details class="help-panel play-help"><summary>조작 안내</summary><p>인형을 누르면 그 위치로 집게가 이동해요. 방향 버튼과 방향키 또는 W·A·S·D로도 움직일 수 있어요. 스페이스바나 잡기 버튼으로 인형을 잡아요. 집게가 놓쳐도 음악 답안에는 반영되지 않아요. 3D 화면이 느리거나 조작이 어려우면 2D 화면이나 목록에서 인형 선택을 이용하세요.</p></details>
       </div>
     </section>
   </main>
@@ -120,6 +120,7 @@
     </div>
   </dialog>
   <p id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  <script type="importmap">{"imports":{"three":"./vendor/three/three.module.min.js","three/addons/":"./vendor/three/addons/"}}</script>
   <script type="module" src="./src/music-theory/app.js"></script>
 </body>
 </html>

@@ -59,14 +59,15 @@ export function arrangeLearningWorld(choices, seed) {
 }
 
 export function createLearningMachine({
-  canvas, root, controls,
+  canvas, canvas3d = null, cabinet = null, root, controls, display = '3d',
   onCaught = () => {}, onMiss = () => {}, onStatus = () => {},
-  onTarget = () => {}, onBusy = () => {},
+  onTarget = () => {}, onBusy = () => {}, onDisplay = () => {},
 }) {
   if (!canvas || !controls) throw new TypeError('Learning machine requires canvas and controls.');
   const keyboardRoot = root || controls;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable');
+  const playfield = canvas.parentElement;
   const abort = new AbortController();
   const directionButtons = Array.from(controls.querySelectorAll('button[data-dir]'));
   const grabButton = controls.querySelector('#grab-button,[data-action=grab]');
@@ -78,6 +79,13 @@ export function createLearningMachine({
   let width = 1, height = 1, dpr = 1, hitboxes = [];
   let lastTime = 0, generation = 0, target = null, lastStatus = '', lastBusy = null;
   let autoAim = null;
+  let renderer = null, preparedGeneration = -1, preparing = false;
+  let preferredView = display === '2d' || !canvas3d ? '2d' : '3d';
+  let displayedView = '2d', unavailable3d = false, round3d = {};
+  let drawnInput = NONE;
+  let last3dPaint = -Infinity, rendererVersion = 0;
+  const compact3d = globalThis.matchMedia?.("(pointer: coarse), (max-width: 720px)");
+
   const active = () => !destroyed && !paused && visible && !document.hidden && !!world && !!claw;
   const locked = () => !claw || isLocked(claw) || claw.state === 'miss' || claw.state === 'prize' || !!claw.homing;
 
@@ -94,7 +102,7 @@ export function createLearningMachine({
     ignore(event) {
       const origin = event.composedPath?.()[0] || event.target;
       return paused || destroyed || !!(event.ctrlKey || event.metaKey || event.altKey)
-        || !(origin === canvas || origin === keyboardRoot || controls.contains(origin));
+        || !(origin === canvas || origin === canvas3d || origin === keyboardRoot || origin?.id === 'stage-title' || controls.contains(origin));
     },
     onCommand(command) {
       if (command === 'move') {
@@ -104,7 +112,7 @@ export function createLearningMachine({
         grab();
       } else if (command === 'blur') {
         release();
-        canvas.blur();
+        canvas.blur(); canvas3d?.blur();
       }
     },
     onChange: () => { if (active()) wake(); },
@@ -116,10 +124,116 @@ export function createLearningMachine({
     }, button.dataset.dir);
   }
 
+  // A room is always playable with the legacy renderer. 3D loads lazily and
+  // never owns the physics, curriculum, hit judgement or progress.
+  function showDisplay(mode, reason = '') {
+    displayedView = mode;
+    last3dPaint = -Infinity;
+    if (cabinet) cabinet.dataset.renderer = mode;
+    onDisplay({mode, preferred: preferredView, reason});
+  }
+
+  function disposeRenderer() {
+    const old = renderer;
+    renderer = null;
+    preparedGeneration = -1;
+    ++rendererVersion;
+    if (old) { try { old.dispose(); } catch {} }
+  }
+
+  function fail3d(reason = '3D 화면을 사용할 수 없어 2D로 전환했어요.') {
+    if (destroyed || unavailable3d) return;
+    unavailable3d = true;
+    disposeRenderer();
+    showDisplay('2d', reason);
+    paint();
+    wake();
+  }
+
+  function new3DCanvas() {
+    if (!canvas3d || !canvas3d.isConnected) return;
+    // A canvas whose WebGL context was lost is not guaranteed to be reusable.
+    const next = canvas3d.cloneNode(false);
+    next.removeAttribute('data-hits');
+    canvas3d.replaceWith(next);
+    canvas3d = next;
+  }
+
+  async function prepareDisplay() {
+    if (destroyed || paused || !world || preferredView !== '3d' || unavailable3d || !canvas3d) return;
+    if (renderer && preparedGeneration === generation) {
+      showDisplay('3d');
+      resize();
+      wake();
+      return;
+    }
+    if (preparing) return;
+    preparing = true;
+    showDisplay('loading');
+    paint();
+    const version = rendererVersion;
+    try {
+      if (!renderer) {
+        const {createMachine3D} = await import('./machine-3d.js');
+        if (destroyed || preferredView !== '3d' || unavailable3d || version !== rendererVersion) return;
+        const created = await createMachine3D({
+          canvas: canvas3d,
+          onInvalidate: () => { if (version === rendererVersion) wake(); },
+          onFailure: () => { if (version === rendererVersion) fail3d(); },
+        });
+        if (destroyed || unavailable3d || version !== rendererVersion) { created.dispose(); return; }
+        renderer = created;
+      }
+      const current = renderer;
+      while (!destroyed && !unavailable3d && renderer === current && preferredView === '3d'
+             && preparedGeneration !== generation) {
+        const stamp = generation;
+        const {stageId, goal} = round3d;
+        await current.setRound(choices, stageId, goal);
+        if (renderer !== current) return;
+        preparedGeneration = stamp;
+      }
+      if (!destroyed && !paused && renderer && preferredView === '3d' && preparedGeneration === generation) {
+        showDisplay('3d');
+        resize();
+        wake();
+      }
+    } catch (error) {
+      if (!destroyed && !unavailable3d && version === rendererVersion) {
+        if (preferredView === '3d') fail3d();
+        else { unavailable3d = true; disposeRenderer(); }
+      }
+    } finally {
+      preparing = false;
+      if (!destroyed && !paused && !unavailable3d && preferredView === '3d'
+          && preparedGeneration !== generation) void prepareDisplay();
+    }
+  }
+
+  function setDisplay(mode) {
+    if (destroyed || !canvas3d) return;
+    preferredView = mode === '2d' ? '2d' : '3d';
+    if (preferredView === '2d') {
+      showDisplay('2d');
+      paint();
+      wake();
+      return;
+    }
+    if (unavailable3d) {
+      unavailable3d = false;
+      new3DCanvas();
+    }
+    // If a previous asynchronous attempt is pending, its finalization will
+    // pick up this latest preference before selecting a renderer.
+    if (preparing) showDisplay('loading');
+    else void prepareDisplay();
+  }
+
   function release() {
     input.release();
     for (const button of directionButtons) button.classList.remove('is-pressed');
     autoAim = null;
+    drawnInput = NONE;
   }
 
   function notifyBusy(value = locked()) {
@@ -159,12 +273,23 @@ export function createLearningMachine({
       canvas.width = Math.max(1,Math.round(width*dpr));
       canvas.height = Math.max(1,Math.round(height*dpr));
     }
+    if (renderer && displayedView === '3d') {
+      try { renderer.resize(width,height); } catch { fail3d(); }
+    }
     paint();
     wake();
   }
 
   function paint() {
     if (destroyed || !world) return;
+    if (renderer && displayedView === '3d') {
+      if (!active() || width <= 1 || height <= 1) return;
+      try {
+        renderer.render(world,claw,drawnInput,target);
+        last3dPaint = performance.now();
+        return;
+      } catch { fail3d(); return; }
+    }
     ctx.setTransform(dpr,0,0,dpr,0,0);
     hitboxes = renderLearningMachine(ctx,width,height,world,claw);
   }
@@ -227,21 +352,35 @@ export function createLearningMachine({
   function frame(now) {
     frameId = 0;
     if (!active()) { lastTime = 0; return; }
-    const dt = lastTime ? Math.min(.043, Math.max(1/240,(now-lastTime)/1000)) : 1/60;
+    const elapsed = lastTime ? Math.max(1/240,(now-lastTime)/1000) : 1/60;
+    // Keep the established physics timestep limit, but compensate a bounded
+    // amount of missed display time with substeps. A slow 3D draw must not
+    // lengthen a grab animation by an entire order of magnitude. Never
+    // accumulate an unbounded catch-up loop after a tab becomes inactive.
+    let remaining = Math.min(displayedView === '3d' ? .2 : .043, elapsed);
     lastTime = now;
     const stamp = generation;
-    stepWorld(world,dt);
-    // The landing page goes into attraction animation after 30 seconds. A
-    // learner can pause over a problem indefinitely without losing the target.
-    if (claw.state === 'ready') claw.idle = 0;
-    const events = updateClaw(claw,world,aimVector(dt),dt,rng);
-    processEvents(events);
-    if (stamp !== generation || destroyed) { wake(); return; }
-    updateTarget(); notifyBusy(); paint();
-    if (!active()) { lastTime = 0; return; }
+    do {
+      const dt = Math.min(.043, remaining);
+      remaining -= dt;
+      stepWorld(world,dt);
+      // The landing page goes into attraction animation after 30 seconds. A
+      // learner can pause over a problem indefinitely without losing the target.
+      if (claw.state === 'ready') claw.idle = 0;
+      drawnInput = aimVector(dt);
+      const events = updateClaw(claw,world,drawnInput,dt,rng);
+      processEvents(events);
+      if (stamp !== generation || destroyed) { wake(); return; }
+    } while (remaining > .0001 && active());
+    updateTarget(); notifyBusy();
+    if (!active()) { if(displayedView !== '3d') paint(); lastTime = 0; return; }
     const v = input.vector();
     const animate = !!autoAim || !!v.dx || !!v.dz || isAnimating(world)
       || claw.state !== 'ready' || claw.homing || claw.sway !== 0 || claw.swayV !== 0;
+    // The shared simulation still runs each animation tick; only expensive
+    // moving 3D frames are capped to ~30fps on mobile-class viewports.
+    if (!animate || displayedView !== '3d' || !compact3d?.matches
+        || performance.now() - last3dPaint >= 30) paint();
     if (animate) wake(); else lastTime = 0;
   }
 
@@ -254,8 +393,10 @@ export function createLearningMachine({
     frameId = 0; lastTime = 0;
   }
 
-  function setChoices(next, nextSeed=1) {
+  function setChoices(next, nextSeed=1, info={}) {
     generation += 1;
+    round3d = info;
+    if (preferredView === '3d' && !unavailable3d) showDisplay('loading');
     cancelFrame(); release();
     choices = [...new Map((next || []).map(token=>[token.id,token])).values()];
     seed = typeof nextSeed === 'number' && Number.isFinite(nextSeed) ? nextSeed : toSeed(nextSeed);
@@ -271,6 +412,7 @@ export function createLearningMachine({
     lastBusy = null; lastStatus = '';
     notifyBusy(false);
     resize(); updateTarget(); paint(); wake();
+    void prepareDisplay();
   }
 
   function grab() {
@@ -303,22 +445,27 @@ export function createLearningMachine({
 
   function resume() {
     if (destroyed) return;
-    paused = false; resize(); wake();
+    paused = false; resize(); wake(); void prepareDisplay();
   }
 
-  function reset() { setChoices(choices,seed); }
+  function reset() { setChoices(choices,seed,round3d); }
 
   function destroy() {
     if (destroyed) return;
     destroyed = true; release(); cancelFrame();
     observer?.disconnect(); intersection?.disconnect(); abort.abort();
+    disposeRenderer();
     world = null; claw = null;
   }
 
-  bind(canvas,'click',event=>{
+  bind(playfield || canvas,'click',event=>{
     if (!active() || locked()) return;
     const bounds = canvas.getBoundingClientRect();
-    const hit = hitToken(hitboxes, event.clientX-bounds.left,event.clientY-bounds.top);
+    const px = event.clientX-bounds.left, py = event.clientY-bounds.top;
+    let hit;
+    if (renderer && displayedView === '3d') {
+      try { hit = renderer.hit(px,py); } catch { fail3d(); return; }
+    } else hit = hitToken(hitboxes,px,py);
     if (!hit) return;
     release();
     if (reduced?.matches) {
@@ -346,8 +493,10 @@ export function createLearningMachine({
     },{threshold:0}) : null;
   intersection?.observe(canvas);
 
+  showDisplay('2d');
   return {
-    setChoices,reset,pause,resume,destroy,grab,select,
+    setChoices,reset,pause,resume,destroy,grab,select,setDisplay,
+    get display(){return displayedView;},
     get busy(){return locked();},
     get target(){return target;},
   };

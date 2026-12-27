@@ -1,0 +1,37 @@
+[
+  {
+    "file": "bear.glb",
+    "bytes": 231016,
+    "triangles": 11210,
+    "sourceTriangles": 21426,
+    "vertices": 7121
+  },
+  {
+    "file": "bunny.glb",
+    "bytes": 253312,
+    "triangles": 12200,
+    "sourceTriangles": 24330,
+    "vertices": 7895
+  },
+  {
+    "file": "cat.glb",
+    "bytes": 259160,
+    "triangles": 12680,
+    "sourceTriangles": 25484,
+    "vertices": 8332
+  },
+  {
+    "file": "penguin.glb",
+    "bytes": 238720,
+    "triangles": 11663,
+    "sourceTriangles": 25182,
+    "vertices": 7843
+  },
+  {
+    "file": "machine.glb",
+    "bytes": 819256,
+    "triangles": 68670,
+    "sourceTriangles": 276680,
+    "vertices": 63646
+  }
+]

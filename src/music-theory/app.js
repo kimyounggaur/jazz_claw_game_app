@@ -8,13 +8,28 @@ const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const n=document.createElement(tag); if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 const button=(cls,text,action)=>{const b=el('button',cls,text);b.type='button';b.addEventListener('click',action);return b;};
 let storage;try{storage=globalThis.localStorage;}catch{}
+const displayKey='jazz-claw:display:v1';
+let displayPreference='3d';
+try { if(storage?.getItem(displayKey)==='2d') displayPreference='2d'; } catch {}
+const queryView=new URLSearchParams(location.search).get('view');
+if(queryView==='2d'||queryView==='3d')displayPreference=queryView;
 let progress=readProgress(storage,STAGES), stageIndex=0, missionIndex=0, mission=null;
 let selected={},activeSlot=null,hintCount=0,attempts=0,physicalMisses=0,solved=false,busy=false,dialogWasOpen=false,activeBeforeDialog=null,lastCombination=null,lastFeedback='';
 const announce=msg=>{$('announcer').textContent=msg;};
 const emit=(name,detail)=>document.dispatchEvent(new CustomEvent('music-theory:'+name,{detail,bubbles:true}));
 const audio=createAudio({getMuted:()=>progress.muted,onError:msg=>{announce(msg);$('feedback').textContent=msg;}});
 const machine=createLearningMachine({
-  canvas:$('machine-canvas'),root:$('play-screen'),controls:$('controls'),
+  canvas:$('machine-canvas'),canvas3d:$('machine-3d-canvas'),cabinet:$('cabinet'),root:$('play-screen'),controls:$('controls'),display:displayPreference,
+  onDisplay:({mode,preferred,reason})=>{
+    const b=$('machine-view-toggle'),label=$('machine-view-label');
+    const enabled=mode==='3d'||mode==='loading';
+    b.textContent=enabled?'2D로 보기':'3D로 보기';
+    b.setAttribute('aria-pressed',String(enabled));
+    label.textContent=mode==='3d'?'3D 화면':mode==='loading'?'3D 준비 중 · 조작 가능':reason?'3D 미지원 · 2D 화면':'2D 화면';
+    label.dataset.state=mode;
+    label.title=reason;
+    if(reason)announce(reason);
+  },
   onCaught:(token,via)=>receive(token,via),
   onMiss:()=>{physicalMisses++;$('feedback').textContent='집게가 놓쳤어요. 음악 답안에는 반영되지 않습니다. 다시 잡아 보세요.';announce('집게가 놓쳤어요. 다시 시도할 수 있어요.');},
   onStatus:msg=>{$('machine-status').textContent=msg;},
@@ -36,6 +51,7 @@ function syncControls(){
   for(const b of $('controls').querySelectorAll('[data-dir]'))b.disabled=locked;
   for(const b of $('token-list').querySelectorAll('button'))b.disabled=locked;
   $('reset-mission').disabled=busy||!mission;
+  $('machine-view-toggle').disabled=busy||!mission||$('result-dialog').open;
   $('next-button').disabled=!solved||busy;
   $('next-button').hidden=!solved;
   if(solved)$('next-button').textContent=missionIndex===currentStage().missions.length-1?'단계 선택':'다음 문제';
@@ -50,7 +66,8 @@ function renderMap(){
     const mark=el('span','stage-number',complete?'✓':String(i+1).padStart(2,'0'));
     const content=el('span','stage-card-copy');content.append(el('strong','',s.title),el('span','stage-description',s.description));
     const meta=el('span','stage-meta',complete?'복습':unlocked?done+' / '+coreMissions(s).length:'잠김');
-    b.append(mark,content,meta);return b;
+    const character=el('span','stage-character');character.setAttribute('aria-hidden','true');
+    b.append(character,mark,content,meta);return b;
   }));
   $('resume-button').hidden=!progress.recentStage;
   syncSound();
@@ -74,6 +91,15 @@ function showMap(){
   audio.stop();machine.pause();if($('result-dialog').open)$('result-dialog').close();
   mission=null;solved=false;$('play-screen').hidden=true;$('stage-map').hidden=false;renderMap();$('start-button').focus();
 }
+function displayGoal(m) {
+  // The machine's readout repeats only context supplied to the learner.
+  // Ear-training and progression missions must not reveal their answers.
+  if(m.mode==='listen')return 'LISTEN';
+  if(m.stageId==='guide-tone')return 'GUIDE TONES';
+  if(m.stageId==='ii-v-i')return 'ii · V · I';
+  const explicit=m.comparison?.target?.find(frame=>frame.label && m.prompt.includes(frame.label));
+  return explicit?.label||m.baseLabel||'JAZZ';
+}
 function openMission(index){
   audio.stop();if($('result-dialog').open)$('result-dialog').close();
   missionIndex=index;mission=currentStage().missions[index];
@@ -88,7 +114,7 @@ function openMission(index){
   $('listen-target').textContent=mission.mode==='listen'?'문제 듣기':'목표 소리 듣기';
   $('listen-base').hidden=!mission.comparison?.base?.length;
   $('token-list').hidden=true;$('list-toggle').setAttribute('aria-expanded','false');
-  renderSlots();renderChoices();syncControls();machine.setChoices(mission.choices,seedFor(mission));machine.resume();
+  renderSlots();renderChoices();syncControls();machine.setChoices(mission.choices,seedFor(mission),{stageId:mission.stageId,goal:displayGoal(mission)});machine.resume();
   emit('mission-open',{missionId:mission.id,stageId:mission.stageId,mode:mission.mode});
   announce(mission.prompt);
 }
@@ -213,6 +239,11 @@ $('sound-toggle').addEventListener('click',()=>{progress.muted=!progress.muted;p
 $('reset-progress').addEventListener('click',()=>{if(confirm('이 음악 게임의 학습 기록을 초기화할까요?')){progress=clearProgress(storage);showMap();}});
 $('list-toggle').addEventListener('click',()=>{const list=$('token-list');list.hidden=!list.hidden;$('list-toggle').setAttribute('aria-expanded',String(!list.hidden));if(!list.hidden)list.querySelector('button:not(:disabled)')?.focus();});
 $('grab-button').addEventListener('click',()=>machine.grab());
+$('machine-view-toggle').addEventListener('click',()=>{
+  const next=machine.display==='3d'||machine.display==='loading'?'2d':'3d';
+  try { storage?.setItem(displayKey,next); } catch {}
+  machine.setDisplay(next);
+});
 $('hint-button').addEventListener('click',()=>{if(!mission)return;const h=mission.hints||[];hintCount++;$('hint-text').hidden=false;$('hint-text').textContent=h[Math.min(hintCount-1,h.length-1)]||'현재 화음과 목표 음을 다시 살펴보세요.';announce($('hint-text').textContent);});
 $('listen-target').addEventListener('click',()=>play(mission?.comparison?.target,mission.id+':target'));
 $('listen-base').addEventListener('click',()=>play(mission?.comparison?.base,mission.id+':base'));
@@ -225,4 +256,5 @@ $('result-retry').addEventListener('click',retryResult);
 $('result-next').addEventListener('click',next);
 $('result-close').addEventListener('click',closeResult);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)audio.stop();});
+window.addEventListener('pagehide',event=>{if(!event.persisted)machine.destroy();});
 renderMap();machine.pause();
